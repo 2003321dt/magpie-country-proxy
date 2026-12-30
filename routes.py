@@ -8,6 +8,7 @@ import re
 import select
 import socket
 import socketserver
+import statistics
 import subprocess
 import tempfile
 import threading
@@ -21,6 +22,10 @@ from catalog import installations, listening
 
 
 class Problem(Exception):
+    pass
+
+
+class InvalidNode(Problem):
     pass
 
 
@@ -101,7 +106,11 @@ def select_core(node, mode):
     raise Problem('所选内核不可用或不支持该节点，请检查高级选项')
 
 
-def xray_body(node, port, interface):
+# 证书必须包含相应 IPv4 SAN。无需通过系统 DNS 引导服务器域名。
+DEFAULT_DOH = ('https://1.12.12.12/dns-query', 'https://223.5.5.5/dns-query')
+
+
+def xray_body(node, port, interface, servers=DEFAULT_DOH):
     cfg = node['config']
     stream = dict(network='raw', sockopt=dict(interface=interface, domainStrategy='ForceIPv4'))
     if cfg['type'] == 'socks5':
@@ -127,8 +136,8 @@ def xray_body(node, port, interface):
             tls.setdefault('fingerprint', 'chrome')
             tls.update(publicKey=reality['public-key'], shortId=reality.get('short-id', ''))
             stream.update(security='reality', realitySettings=tls)
-    body = dict(log=dict(loglevel='warning'),
-                dns=dict(servers=['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query'],
+    body = dict(log=dict(loglevel='warning', dnsLog=False),
+                dns=dict(servers=servers,
                          queryStrategy='UseIPv4', tag='dns'),
                 inbounds=[dict(protocol='http', tag='input', port=port, listen='127.0.0.1')],
                 outbounds=[dict(protocol='blackhole', tag='block'),
@@ -139,40 +148,20 @@ def xray_body(node, port, interface):
     return json.dumps(body).encode()
 
 
-def bootstrap(server):
-    # 仅引导 DoH 的主机名，节点域名仍由内核动态解析，保留 SNI 和 Host。
-    try:
-        ipaddress.ip_address(server)
-        return {}
-    except ValueError:
-        pass
-    hosts = {}
-    for name in ('doh.pub', 'dns.alidns.com'):
-        try:
-            addresses = socket.getaddrinfo(name, 443, socket.AF_INET, socket.SOCK_STREAM)
-        except socket.gaierror:
-            continue
-        public = sorted({a[4][0] for a in addresses if ipaddress.ip_address(a[4][0]).is_global})
-        if public:
-            hosts[name] = public
-    if not hosts:
-        raise Problem('DNS 解析失败，无法获取加密 DNS 服务地址')
-    return hosts
-
-
-def payload(node, port, interface):
+def payload(node, port, interface, servers=DEFAULT_DOH):
     outbound = dict(node['config'], name='selected')
     return json.dumps({'bind-address': '127.0.0.1', 'allow-lan': False, 'ipv6': False,
-                       'hosts': bootstrap(outbound['server']), 'log-level': 'warning', 'mode': 'rule', 'interface-name': interface,
+                       'log-level': 'warning', 'mode': 'rule', 'interface-name': interface,
                        'dns': {'enable': True, 'use-hosts': True, 'ipv6': False, 'listen': '',
-                               'nameserver': ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query']},
+                               'default-nameserver': servers, 'nameserver': servers,
+                               'proxy-server-nameserver': servers, 'use-system-hosts': False},
                        'proxies': [outbound], 'rules': ['MATCH,REJECT'],
                        'listeners': [{'name': 'account', 'type': 'http', 'listen': '127.0.0.1',
                                       'port': port, 'proxy': 'selected'}]}).encode()
 
 
 class Backend:
-    def __init__(self, node, interface, job, work, core):
+    def __init__(self, node, interface, job, work, core, servers=DEFAULT_DOH):
         self.diagnostic = None
         self.process = None
         self.used = time.monotonic()
@@ -200,14 +189,14 @@ class Backend:
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             if self.use_xray:
-                body = xray_body(node, self.port, interface)
+                body = xray_body(node, self.port, interface, servers)
                 args = [str(exe), 'run', '-c', 'stdin:']
                 test = [str(exe), 'run', '-test', '-c', 'stdin:']
             else:
-                body = payload(node, self.port, interface)
+                body = payload(node, self.port, interface, servers)
                 test = args + ['-t']
             if subprocess.run(test, input=body, timeout=10, **opts).returncode:
-                raise Problem('内核未接受节点参数')
+                raise InvalidNode('内核未接受节点参数')
             opts.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             proc = self.process = subprocess.Popen(args, stdin=subprocess.PIPE, **opts)
             threading.Thread(target=self.drain, args=(proc.stdout,), daemon=True).start()
@@ -269,6 +258,39 @@ def failure(message, code=0):
         return '无法连接代理'
 
 
+def latency(port, backend=None):
+    # 只统计成功的 204 响应。单进程复用，不能把重建连接当作热请求。
+    curl = Path(os.environ['SystemRoot']) / 'System32/curl.exe'
+    command = [str(curl), '-q', '-fsS', '--fail-early', '--max-time', '6',
+               '--noproxy', '', '-x', f'http://127.0.0.1:{port}',
+               '-w', '%{response_code} %{num_connects} %{time_total} %{exitcode}\n']
+    # 丢弃响应体，避免将异常响应页中的内容误读为计时结果。
+    command += ['-o', os.devnull, 'https://cp.cloudflare.com/generate_204'] * 4
+    start = time.monotonic()
+    try:
+        run = subprocess.run(command, timeout=26, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return dict(ok=False, reason='连接超时')
+    samples, first = [], None
+    for line in run.stdout.splitlines():
+        match = re.fullmatch(rb'204 ([01]) (\d+\.\d+) 0', line)
+        if not match:
+            continue
+        ms = round(float(match[2]) * 1000)
+        if match[1] == b'1':
+            if first is None:
+                first = ms
+        elif first is not None:
+            samples.append(ms)
+    if first is None:
+        reason = failure(run.stderr, run.returncode)
+        if backend and backend.diagnostic and backend.diagnostic[0] >= start:
+            reason = backend.diagnostic[1]
+        return dict(ok=False, reason=reason or '未收到 204 响应')
+    return dict(ok=True, first=first, ms=round(statistics.median(samples)) if samples else None,
+                samples=len(samples))
+
+
 def probe(port, exit_info=True, backend=None):
     """只检查固定 HTTPS 地址，地区未知时单独报告连通性。"""
     curl = Path(os.environ['SystemRoot']) / 'System32/curl.exe'
@@ -288,7 +310,14 @@ def probe(port, exit_info=True, backend=None):
             continue
         if not p.returncode:
             country = re.search(rb'^loc=([A-Z]{2})\s*$', p.stdout, re.M)
-            return {'ok': True, 'ms': round((time.monotonic() - start) * 1000),
+            address = re.search(rb'^ip=([0-9a-fA-F:.]+)\s*$', p.stdout, re.M)
+            ip = ''
+            if address and exit_info:
+                try:
+                    ip = str(ipaddress.ip_address(address[1].decode()))
+                except ValueError:
+                    pass
+            return {'ok': True, 'ip': ip, 'ms': round((time.monotonic() - start) * 1000),
                     'country': country[1].decode() if country else ''}
         reason = reason or failure(p.stderr, p.returncode)
         if reason in ('代理认证失败', '无法连接代理'):
@@ -360,6 +389,7 @@ class Pool:
         self.events = collections.deque(maxlen=25)
         self.lock = threading.RLock()
         self.network = ''
+        self.servers = DEFAULT_DOH
 
     def note(self, text):
         self.events.appendleft(time.strftime('%H:%M:%S  ') + text)
@@ -368,7 +398,9 @@ class Pool:
         if not node:
             raise Problem('节点已移除或参数已改变，请重新选择')
         core = select_core(node, mode)
-        return node['id'], core, node['link'] if core == 'local' else self.network
+        if core != 'local' and not self.servers:
+            raise Problem('DNS 设置异常，请在 DNS 与安全中重新应用策略')
+        return node['id'], core, node['link'] if core == 'local' else (self.network, self.servers)
 
     def get(self, node, mode):
         with self.lock:
@@ -387,13 +419,31 @@ class Pool:
             if len(tries) >= 3:
                 raise Problem('内核反复退出，暂停重试 5 分钟')
             tries.append(now)
-            engine = self.engines[key] = Backend(node, self.network, self.job, self.work, key[1])
+            engine = self.engines[key] = Backend(node, self.network, self.job, self.work, key[1], self.servers)
             return engine
 
-    def inspect(self, node, mode):
-        engine = self.get(node, mode)
-        engine.used = time.monotonic()
-        return probe(engine.port, backend=engine)
+    def inspect(self, node, mode, speed=False):
+        # 批量测试用的临时内核不加入长期池，不占用保活重试次数。
+        with self.lock:
+            key = self.key(node, mode)
+            if key[1] != 'local' and not self.network:
+                self.network = self.interface()
+                key = self.key(node, mode)
+            engine = self.engines.get(key)
+            reuse = bool(engine and engine.alive())
+            if reuse:
+                engine.connections += 1
+            network, servers = self.network, self.servers
+        if not reuse:
+            engine = Backend(node, network, self.job, self.work, key[1], servers)
+        try:
+            return (latency if speed else probe)(engine.port, backend=engine)
+        finally:
+            if reuse:
+                with self.lock:
+                    engine.connections -= 1
+            else:
+                engine.close()
 
     def reserve(self, port):
         if port not in self.entries:

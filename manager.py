@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 import bindings
 import catalog
 import routes
+import dns_policy
 from routes import Problem
 
 
@@ -86,7 +87,18 @@ class Manager:
         self.scanned = 0
         self.paused = False
         self.current = []
-        self.checking = threading.Lock()
+        self.checking = threading.BoundedSemaphore(3)
+        self.dns_file = self.work / 'dns.json'
+        self.negative = dns_policy.NegativeCache()
+        try:
+            self.dns = dns_policy.policy(bindings.decode(self.dns_file.read_bytes()), saved=True)
+        except FileNotFoundError:
+            self.dns = dns_policy.policy({'mode': 'auto'})
+        except (ValueError, AttributeError, Problem, OSError):
+            self.dns = dict(mode='invalid', servers=[])
+            self.pool.note('DNS 设置异常，请在 DNS 与安全中重新应用策略')
+        self.pool.servers = tuple(self.dns['servers'])
+        self.compatible = []
         self.stop = threading.Event()
 
     def scan(self, path, strict=False):
@@ -100,6 +112,7 @@ class Manager:
             errors += 1
             self.pool.note('附加目录不可用，请检查路径')
         with self.lock:
+            self.compatible = dns_policy.compatible()
             self.nodes, self.errors, self.scanned = nodes, errors, time.monotonic()
             self.pool.note(f'已读取 {len(nodes)} 条节点记录')
 
@@ -123,7 +136,7 @@ class Manager:
         path = self.work / 'navigation.json'
 
         def valid(value):
-            return (isinstance(value, dict) and value.keys() == {'accounts', 'status'}
+            return (isinstance(value, dict) and value.keys() in ({'accounts', 'status'}, {'accounts', 'status', 'nodes'})
                     and all(isinstance(v, bool) for v in value.values()))
 
         if prefs is not None:
@@ -182,6 +195,10 @@ class Manager:
             public = []
             for n in self.nodes.values():
                 item = {k: n[k] for k in ('id', 'name', 'group', 'kind', 'client', 'source')}
+                item.update(software=n.get('software', '手动'), modified=n.get('modified', 0),
+                            running=n.get('running', False))
+                cfg = n.get('config') or {}
+                item['risk'] = (cfg.get('type') in ('http', 'socks5', 'vless') and not cfg.get('tls'))
                 item['local'] = bool(n['link'])
                 item['engines'] = routes.engines(n)
                 item['engine'] = next(iter(item['engines']), '')
@@ -200,7 +217,9 @@ class Manager:
                     item.update(test=True, region=int(p['url'].rsplit(':', 1)[1]))
                 saved.append(item)
             missing = [dict(id=k, port=r['port']) for k, r in s.routes.items() if k not in s.saved]
-            return dict(pluginVersion='2.1.0', folded=self.navigation(), regional=self.regional(), version=s.ver, groups=groups, proxies=saved, nodes=public, errors=self.errors,
+            return dict(pluginVersion='2.2.0', dns=self.dns, compatible=self.compatible, dnsDiagnostics=True,
+                        folded=self.navigation(), regional=self.regional(), version=s.ver, groups=groups,
+                        proxies=saved, nodes=public, errors=self.errors,
                         paused=self.paused, events=list(self.pool.events), missing=missing,
                         path=s.state.get('path', ''), globalName=s.display(s.settings.get('proxy') or '') if s.settings.get('proxy') else '系统默认')
 
@@ -219,11 +238,61 @@ class Manager:
         self.current = active
         self.pool.reconcile(active, self.nodes, self.paused)
 
+    def dns_action(self, action, body):
+        if action in ('domain-test', 'dns-failure-test'):
+            if not self.pool.servers:
+                raise Problem('请先重新应用 DNS 策略')
+            results = {}
+            for name, exe in [('Xray', routes.xray()), ('Mihomo', routes.mihomo())]:
+                if not exe:
+                    results[name] = '未安装'
+                    continue
+                try:
+                    if action == 'domain-test':
+                        results[name] = dns_policy.remote_domain(name, self.work, self.pool.job, self.pool.servers)
+                    else:
+                        results[name] = dns_policy.failure_test(name, self.work, self.pool.job)
+                except (Problem, OSError, psutil.Error, subprocess.SubprocessError):
+                    results[name] = '未能验证'
+            return results
+        if action == 'dns-save' and body.get('previous') != self.dns:
+            raise Problem('DNS 设置已更改，请刷新后重试')
+        prefs = dns_policy.policy(body)
+        checks = dns_policy.check(prefs['servers'], self.pool.interface())
+        if action == 'dns-test':
+            return dict(checks=checks)
+        if any(c['result'] != '正常' for c in checks):
+            raise Problem('有 DNS 服务未通过检测，原设置保持不变')
+        with self.lock, self.pool.lock:
+            if body.get('previous') != self.dns:
+                raise Problem('DNS 设置已更改，请刷新后重试')
+            old = self.pool.servers
+            self.pool.servers = tuple(prefs['servers'])
+            previous_keys = set(self.pool.engines)
+            try:
+                if not self.paused and old != self.pool.servers:
+                    for route in self.current:
+                        self.pool.prepare(route, self.nodes)
+                bindings.atomic(self.dns_file, bindings.encode(prefs))
+            except Exception:
+                self.pool.servers = old
+                for key in self.pool.engines.keys() - previous_keys:
+                    self.pool.engines.pop(key).close()
+                    self.pool.attempts.pop(key, None)
+                raise
+            self.dns = prefs
+            self.pool.reconcile(self.current, self.nodes, self.paused)
+            self.pool.note('独立内核 DNS 策略已更新')
+        return self.status()
+
     def call(self, action, body):
         if not self.enabled.wait(15):
             raise Problem('正在初始化本地配置，请稍后刷新')
         if action == 'navigation':
             return self.navigation(body)
+        if action == 'software-icons':
+            return {name: 'data:image/x-icon;base64,' + base64.b64encode(raw).decode()
+                    for name, raw in catalog.app_icons().items()}
         if action == 'icons':
             return self.local_icons()
         if action == 'state':
@@ -233,7 +302,10 @@ class Manager:
                 self.scan(bindings.read_route(self.file).get('path', ''))
                 self.load_routes()
             return self.status()
-        if action == 'probe':
+        if action in ('domain-test', 'dns-failure-test', 'dns-test', 'dns-save'):
+            with self.checking:
+                return self.dns_action(action, body)
+        if action in ('probe', 'latency'):
             if self.paused:
                 raise Problem('已手动停止代理，请先启动')
             if not self.checking.acquire(False):
@@ -242,10 +314,24 @@ class Manager:
                 if body.get('node'):
                     node = self.nodes.get(body['node'])
                     mode = body.get('mode', 'auto')
-                    result = self.pool.inspect(node, mode)
+                    if not node:
+                        raise Problem('该节点已移除，请重新扫描')
+                    core = routes.select_core(node, mode)
+                    servers, interface = self.pool.servers, self.pool.network
+                    if core != 'local' and self.negative.missing(node, servers, interface):
+                        return dict(ok=False, reason='域名不存在 · NXDOMAIN')
+                    try:
+                        result = self.pool.inspect(node, mode, speed=action == 'latency')
+                    except routes.InvalidNode as exc:
+                        result = dict(ok=False, reason=str(exc))
+                    if (core != 'local' and result.get('reason') == 'DNS 解析失败'
+                            and self.negative.missing(node, servers, self.pool.network, verify=True)):
+                        result['reason'] = '域名不存在 · NXDOMAIN'
                     if not result['ok']:
-                        self.pool.note('节点检测 · ' + result['reason'])
+                        self.pool.note(node.get('software', '节点') + ' · ' + result['reason'])
                     return result
+                if action != 'probe' or not body.get('saved'):
+                    raise Problem('请选择待检测的节点')
                 s = self.snapshot()
                 key = body['saved']
                 addr = s.saved.get(key, {}).get('url')
@@ -361,14 +447,24 @@ class Page(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return self.reply(403, {})
-        if not secrets.compare_digest(self.headers.get('X-Manager', ''), self.server.nonce):
-            # 服务重启后，允许沙箱中的旧页面识别 403，只返回空对象。
-            return self.reply(403, {}, cors=True)
         try:
             size = int(self.headers.get('Content-Length', 0))
-            if not 0 < size <= 32768 or self.headers.get_content_type() != 'application/json':
-                return self.reply(400, {})
-            data = json.loads(self.rfile.read(size))
+        except ValueError:
+            return self.reply(400, {})
+        if not 0 < size <= 32768:
+            return self.reply(400, {})
+        # Windows 上若带着未读请求体关闭连接，旧页面可能收到 TCP 重置而丢失 403。
+        self.connection.settimeout(5)
+        try:
+            body = self.rfile.read(size)
+        except OSError:
+            return
+        if not secrets.compare_digest(self.headers.get('X-Manager', ''), self.server.nonce):
+            return self.reply(403, {}, cors=True)
+        if len(body) != size or self.headers.get_content_type() != 'application/json':
+            return self.reply(400, {})
+        try:
+            data = json.loads(body)
             if not isinstance(data, dict):
                 return self.reply(400, {})
             result = self.server.manager.call(self.path[1:], data)

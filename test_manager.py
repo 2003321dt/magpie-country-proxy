@@ -14,6 +14,7 @@ import win32crypt
 import bindings
 import catalog
 import manager
+import dns_policy
 import routes
 from routes import Problem
 
@@ -70,12 +71,88 @@ class ProxyTest(unittest.TestCase):
         with patch('bindings.accounts', return_value=self.rows):
             service = manager.Manager(self.root, 1)
             service.enabled.set()
+            service.call('navigation', {**prefs, 'nodes': True})
+            self.assertTrue(service.call('state', {})['folded']['nodes'])
             service.call('navigation', prefs)
             with self.assertRaises(Problem):
                 service.call('navigation', {'accounts': 'false', 'status': False})
             self.assertEqual(manager.Manager(self.root, 1).status()['folded'], prefs)
             self.assertEqual(before, (self.settings.read_bytes(), self.providers.read_bytes()))
             self.assertFalse((self.work / 'routes.json').exists())
+
+    def test_dns_save_checks_settings_and_preserves_bindings(self):
+        before = self.settings.read_bytes(), self.providers.read_bytes()
+        service = manager.Manager(self.root, 1, lambda: 'LAN')
+        self.addCleanup(service.pool.close)
+        service.enabled.set()
+        with patch('bindings.accounts', return_value=self.rows), patch('dns_policy.check') as check:
+            prefs = dict(mode='encrypted', servers=['https://223.5.5.5/dns-query'])
+            body = dict(prefs, previous=service.call('state', {})['dns'])
+            check.return_value = [dict(result='连接超时')]
+            with self.assertRaises(Problem):
+                service.call('dns-save', body)
+            self.assertFalse((self.work / 'dns.json').exists())
+            check.return_value = [dict(result='正常')]
+            self.assertEqual(service.call('dns-save', body)['dns'], prefs)
+            with self.assertRaisesRegex(Problem, '已更改'):
+                service.call('dns-save', dict(body, mode='auto'))
+            reloaded = manager.Manager(self.root, 1)
+            self.addCleanup(reloaded.pool.close)
+            reloaded.enabled.set()
+            self.assertEqual(reloaded.call('state', {})['dns'], prefs)
+            self.assertEqual(before, (self.settings.read_bytes(), self.providers.read_bytes()))
+
+    def test_changed_client_resolver_requires_a_new_preview(self):
+        service = manager.Manager(self.root, 1, lambda: 'LAN')
+        self.addCleanup(service.pool.close)
+        service.enabled.set()
+        with patch('dns_policy.compatible', return_value=['https://8.8.8.8/dns-query']), patch('dns_policy.check') as check:
+            with self.assertRaisesRegex(Problem, '重新扫描'):
+                service.call('dns-test', dict(mode='client', servers=['https://1.1.1.1/dns-query']))
+            check.assert_not_called()
+
+    def test_corrupt_dns_settings_block_independent_routing(self):
+        (self.work / 'dns.json').write_bytes(b'{')
+        service = manager.Manager(self.root, 1, lambda: 'LAN')
+        self.addCleanup(service.pool.close)
+        service.enabled.set()
+        service.nodes['demo'] = dict(id='demo', link=None, source='file',
+                                     config=dict(type='socks5', server='edge.invalid', port=443))
+        with patch('routes.xray', return_value=True), patch('routes.Backend') as engine:
+            with self.assertRaisesRegex(Problem, 'DNS'):
+                service.call('latency', {'node': 'demo'})
+            engine.assert_not_called()
+
+    def test_failed_policy_change_keeps_the_existing_route(self):
+        service = manager.Manager(self.root, 1, lambda: 'LAN')
+        self.addCleanup(service.pool.close)
+        service.enabled.set()
+        service.current = [dict(port=13000, primary='missing', mode='auto')]
+        with patch('bindings.accounts', return_value=self.rows), patch('dns_policy.check', return_value=[dict(result='正常')]):
+            old = service.call('state', {})['dns']
+            body = dict(mode='encrypted', servers=['https://223.5.5.5/dns-query'], previous=old)
+            with patch.object(service.pool, 'reserve'):
+                with self.assertRaisesRegex(Problem, '节点已移除'):
+                    service.call('dns-save', body)
+            self.assertEqual(service.call('state', {})['dns'], old)
+            self.assertFalse((self.work / 'dns.json').exists())
+
+    def test_node_state_is_redacted_and_warns_about_plaintext(self):
+        service = manager.Manager(self.root, 1)
+        self.addCleanup(service.pool.close)
+        service.enabled.set()
+        service.nodes['local'] = dict(id='local', link=None, source='file', kind='SOCKS5', name='demo',
+                                     client='Clash · demo', software='Clash', group='office', modified=1234,
+                                     config=dict(type='socks5', server='edge.invalid', port=443))
+        with patch('bindings.accounts', return_value=self.rows):
+            row = service.call('state', {})['nodes'][0]
+            self.assertTrue(row['risk'])
+            self.assertEqual((row['software'], row['modified']), ('Clash', 1234))
+            self.assertNotIn('edge.invalid', str(row))
+            self.assertNotIn('config', row)
+        with patch('routes.xray', return_value=True), patch.object(service.pool, 'inspect',
+                                                                  side_effect=routes.InvalidNode('参数无效')):
+            self.assertEqual(service.call('latency', {'node': 'local'}), dict(ok=False, reason='参数无效'))
 
     def test_icons_use_local_custom_image_then_brand(self):
         custom = '0123456789abcdef.ico'
@@ -222,6 +299,14 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(out['streamSettings']['tlsSettings']['serverName'], 'example.invalid')
         self.assertEqual(cfg['outbounds'][0]['protocol'], 'blackhole')
 
+    def test_latency_separates_first_request_and_reuse(self):
+        output = b'204 1 1.230 0\n204 0 0.090 0\n204 0 0.070 0\n204 0 0.150 0\n'
+        with patch('routes.subprocess.run', return_value=Mock(returncode=0, stdout=output, stderr=b'')):
+            result = routes.latency(12345)
+            self.assertEqual(result['first'], 1230)
+            self.assertEqual(result['ms'], 90)
+            self.assertEqual(result['samples'], 3)
+
     def test_probes_report_connectivity_separately(self):
         def answer(code, data=b'', msg=b''):
             return Mock(returncode=code, stdout=data, stderr=msg)
@@ -240,19 +325,52 @@ class RoutingTest(unittest.TestCase):
                 self.assertFalse(res['ok'])
                 self.assertEqual(res['reason'], expected)
 
-    def test_dns_bootstrap_preserves_dynamic_node_and_tls(self):
-        cfg = dict(server='edge.invalid', type='hysteria2', port=443, sni='site.invalid')
-        answer = [(2, 1, 6, '', ('198.18.0.1', 443)), (2, 1, 6, '', ('1.1.1.1', 443))]
-        with patch('routes.socket.getaddrinfo', return_value=answer) as lookup:
-            body = json.loads(routes.payload({'config': cfg}, 12345, 'LAN'))
-            self.assertEqual({call.args[0] for call in lookup.call_args_list}, {'doh.pub', 'dns.alidns.com'})
-            self.assertEqual(body['hosts']['doh.pub'], ['1.1.1.1'])
-            self.assertEqual(body['proxies'][0]['server'], 'edge.invalid')
-            self.assertEqual(body['proxies'][0]['sni'], 'site.invalid')
-            self.assertEqual(body['rules'], ['MATCH,REJECT'])
-        with patch('routes.socket.getaddrinfo', return_value=answer[:1]):
-            with self.assertRaisesRegex(Problem, 'DNS'):
-                routes.payload({'config': cfg}, 12345, 'LAN')
+    def test_independent_dns_without_system_bootstrap(self):
+        node = {'config': dict(server='edge.invalid', type='socks5', port=443)}
+        with patch('socket.getaddrinfo', side_effect=AssertionError('系统 DNS')):
+            m = json.loads(routes.payload(node, 12345, 'LAN'))
+            x = json.loads(routes.xray_body(node, 12345, 'LAN'))
+        expected = ['https://1.12.12.12/dns-query', 'https://223.5.5.5/dns-query']
+        self.assertEqual(m['dns']['proxy-server-nameserver'], expected)
+        self.assertEqual(m['dns']['nameserver'], expected)
+        self.assertEqual(m['proxies'][0]['server'], 'edge.invalid')
+        self.assertEqual(m['rules'], ['MATCH,REJECT'])
+        tls = dict(server='edge.invalid', type='hysteria2', port=443, sni='site.invalid')
+        self.assertEqual(json.loads(routes.payload({'config': tls}, 12345, 'LAN'))['proxies'][0]['sni'], 'site.invalid')
+        self.assertEqual(x['dns']['servers'], expected)
+        self.assertFalse(x['log']['dnsLog'])
+        self.assertEqual(x['outbounds'][2]['streamSettings']['sockopt']['domainStrategy'], 'ForceIPv4')
+
+    def test_invalid_resolvers_are_not_used(self):
+        for url in ('http://1.1.1.1/dns-query', 'https://localhost/dns-query', 'https://127.0.0.1/dns-query',
+                    'https://192.168.0.1/dns-query', 'https://224.0.0.1/dns-query', 'https://8.8.8.8/dns-query?q=1'):
+            with self.subTest(url=url), self.assertRaises(Problem):
+                dns_policy.policy(dict(mode='custom', servers=[url]))
+
+    def test_resolver_failures_are_not_cached_as_missing(self):
+        servers = ('https://1.12.12.12/dns-query', 'https://223.5.5.5/dns-query')
+        node = dict(source='one', config=dict(server='node.invalid'))
+        cache = dns_policy.NegativeCache()
+        with patch('dns_policy.query', side_effect=['NXDOMAIN', '连接超时', 'NXDOMAIN', 'NXDOMAIN']) as query:
+            self.assertFalse(cache.missing(node, servers, 'LAN', verify=True))
+            self.assertTrue(cache.missing(node, servers, 'LAN', verify=True))
+            self.assertTrue(cache.missing(node, servers, 'LAN'))
+            self.assertFalse(cache.missing(dict(node, source='two'), servers, 'LAN'))
+            self.assertFalse(cache.missing(node, servers[:1], 'LAN'))
+            self.assertEqual(query.call_count, 4)
+
+    def test_reconnected_requests_do_not_count_as_reused(self):
+        output = b'204 1 0.551 0\n204 1 0.307 0\n204 1 0.305 0\n'
+        with patch('routes.subprocess.run', return_value=Mock(returncode=0, stdout=output, stderr=b'')):
+            self.assertEqual(routes.latency(12345), dict(ok=True, first=551, ms=None, samples=0))
+
+    def test_exit_address_is_validated(self):
+        trace = b'loc=HK\nip=203.0.113.1\n'
+        with patch('routes.subprocess.run', return_value=Mock(returncode=0, stdout=trace)) as run:
+            result = routes.probe(12345)
+            self.assertEqual((result['ip'], result['country']), ('203.0.113.1', 'HK'))
+            run.return_value.stdout = b'loc=HK\nip=example.invalid\n'
+            self.assertEqual(routes.probe(12345)['ip'], '')
 
     def test_engine_diagnostics_do_not_include_log_text(self):
         self.assertEqual(routes.failure(b'dial error: dns resolve failed: deadline exceeded'), 'DNS 解析失败')

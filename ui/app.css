@@ -132,7 +132,7 @@ nav [data-fold] { position:absolute; top:5px; right:3px; width:21px; height:22px
 
 /* 让表头、供应商和展开后的账号共用列宽。 */
 .accounts { --cols:minmax(0,1.6fr) minmax(106px,.9fr) 90px }
-.nodes { --cols:minmax(0,1.6fr) minmax(0,1fr) 155px 84px }
+.nodes { --cols:minmax(0,1.6fr) minmax(0,1fr) 181px 130px }
 .ports { --cols:minmax(0,1fr) 13% 135px 150px }
 .box { overflow:hidden }
 .columns,summary,.row {
@@ -273,18 +273,45 @@ dialog select { display:block; width:100% }
 #message { font-size:13px; flex-basis:100%; color:var(--warn); overflow-wrap:anywhere }
 #message:empty { display:none }
 
+.appmark { display:grid; place-items:center; width:16px; height:16px; color:white; background:var(--solid); font:600 11px/1 system-ui; border-radius:5px; flex:none }
+.appmark img { width:16px; height:16px; display:block }
+.app-V { background:#3772ba }
+.app-C { background:#c44568 }
+.appmark:has(img) { background:transparent }
+.indicator { background:var(--muted); width:6px; height:6px; border-radius:50%; flex:none }
+.indicator.on { background:var(--accent) }
+#programs button { min-width:0; height:auto; min-height:27px; white-space:normal; text-align:left }
+#nodeFilters,.resolver { display:flex; align-items:center; flex-wrap:wrap; gap:7px 14px; color:var(--text); font-size:12px }
+#nodeFilters { padding:0 0 11px }
+#nodeFilters label,.resolver { display:flex; align-items:center; gap:5px; margin:0; cursor:pointer }
+#nodeFilters select { height:28px; font-size:12px }
+.nodes .ops { gap:4px }
+.nodes .ops button { padding:0 6px; gap:3px; font-size:12px }
+.nodes .result { max-width:100%; text-align:center; overflow-wrap:anywhere }
+.nodes .result details { font-size:12px; color:var(--muted) }
+.nodes .result summary { display:inline-flex; min-height:0; padding:2px 4px; gap:3px; cursor:pointer; color:var(--accent) }
+.nodes .result summary::after { content:'＋' }
+.nodes .result details[open] summary::after { content:'−' }
+.nodes .result>div { margin-top:3px }
+.nodes .result small { font-size:11.5px }
+.risk,.row .risk { color:var(--warn) }
+.dns small { display:block }
+.dns label:not(.resolver) { display:grid; gap:5px; margin:12px 0; font-size:12px }
+.dns :is(input[type=url],select) { width:100%; min-width:0 }
+.dns .line { flex-wrap:wrap }
+.dns [role=status] { white-space:pre-line; color:var(--ink) }
 @media (max-width:1100px) {
   :root { --inset:15px }
   main { padding:20px }
   .tools .search { flex:1 }
-  .nodes { --cols:minmax(0,1.25fr) minmax(0,1fr) 136px 82px }
+  .nodes { --cols:minmax(0,1.25fr) minmax(0,1fr) 165px 120px }
   .ports { --cols:minmax(0,1fr) 76px 120px 145px }
   .columns,summary,.row { gap:10px }
   .settings { grid-template-columns:1fr }
 }
 @media (max-width:945px) {
   .node-tools .search { flex-basis:100% }
-  #source { width:0; flex:1 }
+  #source { width:0; flex:1; min-width:104px }
   .nodes .columns,.ports .columns { display:none }
   .nodes .row,.ports .row { grid-template-columns:minmax(0,1fr) auto; gap:6px 10px }
   .ops button { padding-inline:8px }
@@ -323,7 +350,8 @@ dialog select { display:block; width:100% }
   nav [data-fold] { right:0 }
   .sub { grid-column:1/-1; display:flex; flex-wrap:wrap; border:0; margin:0; padding:0 }
   #filters { grid-row:2 }
-  #sections { grid-row:3 }
+  #programs { grid-row:3 }
+  #sections { grid-row:4 }
   .tools { margin:9px 0 10px }
   .accounts summary { min-height:42px }
   html { scroll-padding-top:170px }

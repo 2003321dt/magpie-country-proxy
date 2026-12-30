@@ -5,8 +5,10 @@ const selected = new Set(), expanded = new Set(), tests = new Map()
 let data, tab = 'accounts', busy = false, testing = false, cancelTests = false
 let draft, changed = false, primary = '', section = 'ports'
 const accountView = () => ['accounts','own','inherit'].includes(tab)
-const icons = new Map()
-const folded = {accounts:false, status:true}
+const icons = new Map(), softwareIcons = new Map()
+const folded = {accounts:false, nodes:false, status:true}
+const speeds = new Map()
+let software = ''
 let lastIcons = 0, iconRequest = 0, retryTimer, retryCount = 0, needsReload = false
 // 搜索和单独设置筛选临时展开，离开后恢复全部账号原有的展开状态。
 const collapsedResults = new Set()
@@ -113,29 +115,79 @@ async function api(method, body={}) {
   const response = await fetch(method, {method:'POST', cache:'no-store', credentials:'omit',
     headers:{'Content-Type':'application/json','X-Manager':auth}, body:JSON.stringify(body),
     signal:AbortSignal.timeout(method==='icons'?5000:method==='state'?22000:65000)})
+  if (response.status===404 && parent!==window)
+    throw new Error('插件入口已失效。请重新加载整个 Magpie 窗口，再从侧栏打开代理管理器。',{cause:404})
   if (response.status===403) throw new Error('管理服务已重启或拒绝访问，请重新连接', {cause:403})
   if (!response.headers.get('Content-Type')?.includes('application/json')) throw new Error('本机管理服务未返回数据，请检查插件端口')
   const result = await response.json()
   if (!response.ok) throw new Error(result.error || '服务已重启，请刷新整个页面')
   return result
 }
-function sourceOptions() {
-  return option('', '全部来源') + [...clients].map(([id,v]) => option(id, v.name+' · '+v.count+' 条')).join('')
+function sourceOptions(filter='') {
+  return option('', '全部来源') + [...clients].filter(([,v])=>!filter || v.software===filter)
+    .map(([id,v])=>option(id, v.name+' · '+v.count+' 条')).join('')
+}
+function sourceMenu() {
+  const src=$('source').value
+  $('source').innerHTML=sourceOptions(software)
+  if (clients.has(src) && (!software || clients.get(src).software===software)) $('source').value=src
+}
+async function loadSoftwareIcons() {
+  const result=await api('software-icons').catch(()=>null)
+  if (!result) return
+  softwareIcons.clear()
+  for (const [name,src] of Object.entries(result)) {
+    if (typeof src==='string' && /^data:image\/x-icon;base64,[A-Za-z0-9+/=]+$/.test(src)) softwareIcons.set(name,src)
+  }
+  paintSoftwareIcons()
+}
+function paintSoftwareIcons() {
+  for (const b of $('programs').children) {
+    const src=softwareIcons.get(b.dataset.software)
+    if (!src) continue
+    const img=new Image()
+    img.alt=''
+    img.onload=()=>b.querySelector('.appmark')?.replaceChildren(img)
+    img.src=src
+  }
+}
+function softwareMenu() {
+  const grouped=new Map()
+  for (const v of clients.values()) {
+    const item=grouped.get(v.software) || {count:0,running:false}
+    item.count+=v.count
+    item.running ||= v.running
+    grouped.set(v.software,item)
+  }
+  if (!grouped.has(software)) software=''
+  $('programs').innerHTML=[...grouped].map(([name,v])=>{
+    const state=!data.dns || name==='手动'?'':v.running?'运行中':'未检测到进程'
+    const mark=name==='v2rayN'?'V':name.startsWith('Clash')?'C':name==='Mihomo'?'M':'＋'
+    return '<button data-software="'+safe(name)+'" title="'+safe([name,state].filter(Boolean).join(' · '))+'">'+
+      '<span aria-hidden="true" class="appmark app-'+mark+'">'+mark+'</span>'+safe(name)+
+      (state?'<i class="indicator'+(v.running?' on':'')+'" aria-label="'+state+'"></i>':'')+'<b>'+v.count+'</b></button>'
+  }).join('')
+  paintSoftwareIcons()
+  sourceMenu()
 }
 function update(next, force=false) {
   const same = data && JSON.stringify(next)===JSON.stringify(data)
   if (same && !force) return
+  if (data && JSON.stringify(data.dns)!==JSON.stringify(next.dns)) {
+    if (!force && $('dnsMode')) notice('DNS 设置已更改，请刷新后再编辑',true)
+    speeds.clear()
+    tests.clear()
+  }
   data = next
   nodes.clear(); proxies.clear(); clients.clear()
   for (const p of data.proxies) proxies.set(p.id, p)
   for (const n of data.nodes) {
     nodes.set(n.id,n)
-    if (!clients.has(n.source)) clients.set(n.source,{name:n.client,count:0})
+    if (!clients.has(n.source)) clients.set(n.source,{name:n.client,count:0,
+      software:n.software || n.client.split(' · ')[0],modified:n.modified,running:n.running})
     clients.get(n.source).count++
   }
-  const src = $('source').value
-  $('source').innerHTML = sourceOptions()
-  $('source').value = clients.has(src) ? src : ''
+  softwareMenu()
   const rows = data.groups.flatMap(g => g.rows)
   for (const k of selected) if (!rows.some(r => r.id===k && r.editable)) selected.delete(k)
   $('online').className = data.paused ? 'paused' : 'live'
@@ -148,6 +200,11 @@ function update(next, force=false) {
   $('ownCount').textContent=own
   $('inheritCount').textContent=rows.length-own
   $('nodeCount').textContent=nodes.size
+  // 后台同步时保留正在编辑的解析器、已显示的检测结果和对应的版本。
+  if (tab==='status' && section==='dns' && !force && $('dnsMode')) {
+    updateNav()
+    return
+  }
   if (tab!=='status' || force || !document.activeElement?.matches('#path')) render()
 }
 async function refresh(force=false, scan=false) {
@@ -159,12 +216,14 @@ async function refresh(force=false, scan=false) {
     const next = await api(scan?'rescan':'state')
     const external = data && next.version!==data.version
     if (external) for (const key of proxies.keys()) tests.delete(key)
-    if (scan) tests.clear()
+    if (scan) { tests.clear(); speeds.clear() }
     clearTimeout(retryTimer)
     retryCount=0
     needsReload=false
+    $('retry').hidden=false
     $('problem').hidden=true
     $('list').hidden=false
+    if (next.dnsDiagnostics && (force || scan || !data)) loadSoftwareIcons()
     if (!data && next.folded) Object.assign(folded,next.folded)
     if (force || external || changed || !data || Date.now()-lastIcons>=60000) loadIcons()
     update(next,force || changed)
@@ -177,10 +236,11 @@ async function refresh(force=false, scan=false) {
     $('online').className = ''
     needsReload=e.cause===403
     $('problem').hidden=false
-    $('list').hidden=$('tools').hidden=true
+    $('nodeFilters').hidden=$('list').hidden=$('tools').hidden=true
+    $('retry').hidden=e.cause===404
     $('reason').textContent=['TypeError','TimeoutError'].includes(e.name)?'本机管理服务未响应，请检查插件是否正在运行。':e.message
     clearTimeout(retryTimer)
-    if (!needsReload && ++retryCount<=3) retryTimer=setTimeout(()=>refresh(),retryCount*1000)
+    if (e.cause!==404 && !needsReload && ++retryCount<=3) retryTimer=setTimeout(()=>refresh(),retryCount*1000)
   } finally { busy = false; trigger.removeAttribute('aria-busy') }
 }
 function routeLabel(row) {
@@ -234,23 +294,61 @@ function engine(node, mode='auto') {
   if (mode==='auto' || mode==='independent') return node.engine
   return node.engines?.find(v=>v.toLowerCase()===mode) || ''
 }
-const testKey=(n,mode)=>n.id+':'+engine(n,mode)
-const currentNodes = () => [...nodes.values()].filter(n=>(!$('source').value || $('source').value===n.source) && matches(n.name,n.client,n.group,n.kind))
+const testKey=(n,mode='auto')=>n.id+':'+engine(n,mode)
+const historical = v => v.modified && v.modified*1000 < Date.now()-90*86400000
+const dateLabel = v => v.modified ? new Date(v.modified*1000).toLocaleDateString('zh-CN') : ''
+function availability(node) {
+  if (!node.local && !node.engine) return 2
+  const key=testKey(node), speed=speeds.get(key), exit=tests.get(key)
+  const last=(speed?.time || 0)>(exit?.time || 0)?speed:exit
+  return last?.ok===true?0:last?.ok===false?2:1
+}
+function currentNodes() {
+  const rows=[...nodes.values()].filter(n=>(!software || clients.get(n.source).software===software)
+    && (!$('source').value || $('source').value===n.source)
+    && (!$('hideOld').checked || !historical(n)) && (!$('hideFailed').checked || availability(n)!==2)
+    && matches(n.name,n.client,n.group,n.kind,tests.get(testKey(n))?.country))
+  const sort=$('order').value
+  const latency=n=>speeds.get(testKey(n))?.ms ?? Infinity
+  const country=n=>tests.get(testKey(n))?.country || 'ZZZ'
+  if (sort==='speed') rows.sort((a,b)=>latency(a)-latency(b))
+  if (sort==='status') rows.sort((a,b)=>availability(a)-availability(b))
+  if (sort==='country') rows.sort((a,b)=>country(a).localeCompare(country(b)))
+  return rows
+}
 function testLabel(key) {
   const t = tests.get(key)
   return t ? badge(t.label,t.warn) : '<small>尚未检测</small>'
 }
+function measurements(n) {
+  const key=testKey(n), speed=speeds.get(key), exit=tests.get(key)
+  if (!exit && !speed) return '<small>尚未检测</small>'
+  let text=''
+  if (speed) {
+    text=speed.ok?badge(speed.ms==null?'未复用':speed.ms+' ms')+
+      '<small>首连 '+speed.first+' ms · 复用 '+speed.samples+' 次</small>':badge(speed.label,speed.warn)
+  }
+  if (exit) {
+    text+='<div>'+badge(exit.label,exit.warn)+(exit.ip?'<details><summary>出口 IP</summary>'+safe(exit.ip)+'</details>':'')+'</div>'
+  }
+  return text
+}
 function showNodes() {
-  const rows = currentNodes()
-  $('meta').textContent=rows.length+' 条节点 · '+clients.size+' 个来源'
-  const content = rows.map(n=>{
-    const disabled = !n.local && !n.engine
-    return '<div class="row"><div class="node"><b>'+safe(n.name)+'</b><small>'+safe(n.client+' / '+n.group)+
-      '</small></div><div class="route">'+safe(n.kind)+' · '+(disabled?'暂不支持':engine(n)==='本地联动'?'本地联动':'独立代理')+'</div>'+
-      '<div class="result">'+(disabled?'—':testLabel(testKey(n,'auto')))+'</div><div class="ops">'+button('probe',n.id,'检测','pulse',disabled||testing)+'</div></div>'
+  const rows=currentNodes()
+  $('meta').textContent=rows.length+' 条节点 · '+new Set(rows.map(n=>n.source)).size+' 个来源'
+  const content=rows.map(n=>{
+    const disabled=!n.local && !n.engine
+    const origin=[n.client,n.group,dateLabel(n)].filter(Boolean).join(' / ')
+    return '<div class="row"><div class="node"><b>'+safe(n.name)+'</b> '+
+      (historical(n)?badge('历史配置',true):'')+'<small>'+safe(origin)+'</small></div>'+
+      '<div class="route"><div>'+safe(n.kind)+' · '+safe(engine(n) || '暂不支持')+
+      (n.risk?'<small class="risk">未启用传输加密</small>':'')+'</div></div>'+
+      '<div class="result">'+(disabled?'—':measurements(n))+'</div><div class="ops">'+
+      (data.dns?button('speed',n.id,'测速','pulse',disabled||testing):'')+button('probe',n.id,'出口','globe',disabled||testing)+'</div></div>'
   }).join('')
-  return (data.errors?'<p class="info alert">有 '+Number(data.errors)+' 份配置读取失败。</p>':'')+
-    table('nodes',['节点 / 来源','连接方式','检测结果','操作'],content)
+  return (!data.dns?'<p class="info alert">当前管理服务仍是旧版本，重载插件后可使用测速和 DNS 设置。</p>':'')+
+    (data.errors?'<p class="info alert">有 '+Number(data.errors)+' 份配置读取失败。</p>':'')+
+    (table('nodes',['节点 / 来源 / 更新时间','连接方式','延迟与出口','操作'],content) || '<div class="empty">没有匹配的节点，请检查筛选条件或重新扫描。</div>')
 }
 function showPorts() {
   $('meta').textContent=proxies.size+' 个已保存代理'
@@ -268,9 +366,75 @@ function showPorts() {
 function showSources() {
   return '<div class="settings"><div class="box info"><h3>'+icon('folder')+'本地配置</h3><p>自动发现 v2rayN、Clash 与 Mihomo 配置。可另外指定安装目录、guiNDB.db 或 YAML 文件。留空恢复自动发现。</p>'+
     '<div class="line"><input id="path" aria-label="本机配置路径" placeholder="附加本机路径" value="'+safe(data.path)+'">'+button('path','save','应用路径','check')+'</div>'+
-    [...clients.values()].map(v=>'<div class="client"><span>'+safe(v.name)+'</span>'+badge(v.count+' 条')+'</div>').join('')+
+    [...clients.values()].map(v=>'<div class="client"><span>'+safe([v.name,dateLabel(v),historical(v)?'历史配置':''].filter(Boolean).join(' · '))+'</span>'+badge(v.count+' 条')+'</div>').join('')+
     '<p>读取失败 '+Number(data.errors)+' 份 · 全局代理 '+safe(data.globalName)+'</p></div>'+
     '</div>'
+}
+const builtins=['https://1.12.12.12/dns-query','https://223.5.5.5/dns-query']
+let dnsPreview
+const dnsModes={auto:'自动推荐',client:'导入 v2rayN 兼容配置',encrypted:'选择内置加密 DNS',custom:'自定义 DoH'}
+function showDns() {
+  if (!data.dnsDiagnostics) return '<p class="info alert">当前后台仍在运行早期版本。请在可以短暂断开专属连接时重载插件，启用 DNS 设置与自检。</p>'
+  dnsPreview={active:data.dns,compatible:data.compatible}
+  const {mode,servers}=dnsPreview.active
+  const current=mode==='invalid'?'<p class="risk">DNS 配置损坏，独立代理已暂停。请重新选择并应用策略。</p>':
+    '<p>当前使用'+safe(dnsModes[mode])+'</p>'
+  return '<div class="settings dns"><div class="box info"><h3>'+icon('globe')+'节点域名解析</h3>'+
+    current+servers.map(url=>'<small>'+safe(url)+'</small>').join('')+
+    '<label>DNS 策略<select id="dnsMode">'+Object.entries(dnsModes).map(([id,label])=>option(id,label)).join('')+'</select></label>'+
+    '<div id="dnsFields"></div><div class="line">'+button('dns','dns-test','检测连通性','pulse')+
+    '<button data-dns="dns-save" class="primary">检测并应用</button></div><p role="status" id="dnsResult"></p></div>'+
+    '<div class="box info"><h3>'+icon('lock')+'独立内核保护</h3>'+
+    '<div class="client">节点地址查询'+badge('仅加密 DNS')+'</div><div class="client">DoH 证书校验'+badge('开启')+'</div>'+
+    '<div class="client">无可用代理时'+badge('拒绝转发')+'</div><div class="client">独立内核解析'+badge('IPv4')+'</div>'+
+    '<p>节点域名经物理网卡发送给所选解析服务。服务商能看到查询内容。插件不保存完整查询记录，仅保留最近 25 条脱敏运行事件。</p>'+
+    '<p>应用后新连接使用新策略，已建立的连接可继续使用原出口。系统和本地客户端联动的 DNS 不受影响。</p></div>'+
+    '<div class="box info events"><h3>'+icon('route')+'DNS 泄漏自检</h3>'+
+    '<p>临时内核向本机模拟上游传递测试域名。故障测试会断开本机模拟 DoH 的 TLS 握手，检查是否阻断请求。两项自检均不抓包，无法排除其他路径的 DNS 泄漏。</p>'+
+    '<div class="line">'+button('dns','domain-test','检测域名传递','pulse')+button('dns','dns-failure-test','检测故障阻断','lock')+
+    '</div><p id="domainResult" role="status"></p><p id="failureResult" role="status"></p></div></div>'
+}
+function dnsFields() {
+  const mode=$('dnsMode').value
+  const urls=dnsPreview.active.mode===mode?dnsPreview.active.servers:builtins
+  let fields=''
+  if (mode==='auto') fields='<p>使用 DNSPod 和阿里公共 DNS，两者都通过 HTTPS 查询。</p>'
+  if (mode==='client') fields='<p>读取最近扫描的 v2rayN 默认 DoH，保存后固定使用本次导入的地址。分域规则不导入。</p>'+
+    (dnsPreview.compatible.map(url=>'<small>'+safe(url)+'</small>').join('')||'<p class="risk">未发现兼容的加密 DNS。</p>')
+  if (mode==='encrypted') fields=builtins.map((url,i)=>'<label class="resolver"><input type="checkbox" value="'+url+'" '+
+    (urls.includes(url)?'checked':'')+'>'+(i?'阿里公共 DNS':'DNSPod')+' · '+url.split('/')[2]+'</label>').join('')
+  if (mode==='custom') fields='<p>填写支持 IP 证书的公网地址，格式为 https://公网IPv4/dns-query。</p>'+
+    [0,1].map(i=>'<label>服务 '+(i?'2（可选）':'1')+'<input type="url" autocomplete="off" value="'+safe(urls[i]||'')+'"></label>').join('')
+  $('dnsFields').innerHTML=fields
+  $('dnsResult').textContent=''
+}
+async function runDns(action) {
+  if (busy || testing) return notice('请等待当前操作完成',true)
+  const mode=$('dnsMode').value
+  const servers=mode==='auto'?builtins:mode==='client'?dnsPreview.compatible:
+    [...$('dnsFields').querySelectorAll('input[type=url],input:checked')].map(el=>el.value.trim()).filter(Boolean)
+  const diagnostic=action==='domain-test' || action==='dns-failure-test'
+  const output=$(action==='domain-test'?'domainResult':diagnostic?'failureResult':'dnsResult')
+  notice()
+  const controls=document.querySelectorAll('#list button,#list input,#list select,nav button')
+  busy=true
+  controls.forEach(el=>el.disabled=true)
+  output.textContent='正在检测…'
+  try {
+    const v=await api(action,diagnostic?{}:{mode,servers,previous:dnsPreview.active})
+    if (action==='dns-save') {
+      update(v,true)
+      notice('独立内核 DNS 设置已应用')
+    } else if (action==='dns-test') {
+      output.textContent=v.checks.map(c=>c.server+' · '+c.result+' · '+c.ms+' ms').join('\n')
+    } else output.textContent=Object.entries(v).map(([name,result])=>name+' · '+result).join('\n')
+  } catch (e) {
+    if (output.isConnected) output.textContent=e.message
+    else notice(e.message,true)
+  } finally {
+    busy=false
+    controls.forEach(el=>el.disabled=false)
+  }
 }
 function showRuntime() {
   const own=data.proxies.filter(p=>p.owned)
@@ -279,7 +443,7 @@ function showRuntime() {
     '<div class="client">管理服务'+badge('已连接')+'</div><div class="client">地区代理'+badge(regional,data.regional!==14)+'</div>'+
     '<div class="client">专属入口'+badge(own.filter(p=>p.ready).length+' / '+own.length+' 个就绪',own.some(p=>!p.ready))+'</div></div>'+
     '<div class="box info"><h3>'+icon('route')+'分流与检测</h3><p>自动推荐优先使用已验证的节点专属端口，否则启动独立 Xray 或 Mihomo。每个专属入口可指定一个备用节点，约每 90 秒检测主备连通性，优先使用首选。</p>'+
-    '<p>检测通过 Cloudflare 获取出口地区和请求耗时。查询失败后通过 Google 检查 HTTPS 连通性。检测结果仅代表当次请求。移除插件前请先解除专属绑定。</p></div>'+
+    '<p>快速测速通过 Cloudflare 记录首次 HTTPS 请求和后续复用请求的中位耗时。检测出口通过 Cloudflare 获取 IP 和地区，查询失败后通过 Google 检查 HTTPS 连通性。检测结果仅代表当次请求。移除插件前请先解除专属绑定。</p></div>'+
     '<div class="box info events"><h3>'+icon('history')+'最近运行记录</h3>'+(data.events.map(t=>'<p>'+safe(t)+'</p>').join('')||'<p>暂无运行记录</p>')+'</div></div>'
 }
 function render() {
@@ -289,15 +453,23 @@ function render() {
   $('batch').hidden = !accounts
   $('clear').hidden = !accounts || !selected.size
   for (const id of ['source','scan','testAll']) $(id).hidden = tab!=='nodes'
+  $('speedAll').hidden = tab!=='nodes' || !data.dns
+  $('nodeFilters').hidden = tab!=='nodes' || !data.dns
   $('tools').hidden = advanced && section!=='ports'
   $('expand').hidden=!accounts
   $('title').textContent=advanced?document.querySelector('[data-section="'+section+'"]').textContent:
-    {accounts:'全部账号',own:'单独设置',inherit:'跟随供应商',nodes:'本地节点'}[tab]
+    {accounts:'全部账号',own:'单独设置',inherit:'跟随供应商',nodes:software || '本地节点'}[tab]
   $('meta').textContent=''
   $('tools').classList.toggle('node-tools',tab==='nodes')
   $('search').placeholder = accounts?'搜索供应商、脱敏账号或节点':tab==='nodes'?'搜索节点、来源或协议':'搜索代理名称、地区或端口'
-  const content = accounts?showAccounts():advanced?{ports:showPorts,sources:showSources,runtime:showRuntime}[section]():showNodes()
+  const content = accounts?showAccounts():advanced?{ports:showPorts,sources:showSources,dns:showDns,runtime:showRuntime}[section]():showNodes()
   $('list').innerHTML = content || '<div class="empty">'+icon('search')+'没有匹配的记录</div>'
+  if ($('dnsMode')) {
+    $('dnsMode').value=data.dns.mode==='invalid'?'auto':data.dns.mode
+    $('dnsMode').onchange=dnsFields
+    dnsFields()
+    $('dnsFields').oninput=()=>{ $('dnsResult').textContent='' }
+  }
   if (accounts) for (const el of $('list').querySelectorAll('[data-provider]')) paintIcon(el)
 }
 function selectedMode() {
@@ -307,6 +479,7 @@ function plan() {
   const n=nodes.get(primary), b=nodes.get($('backup').value), mode=selectedMode()
   const core=engine(n,mode), failover=engine(b,mode)
   const test=n && tests.get(testKey(n,mode))
+  $('risk').hidden=!(n?.risk || b?.risk)
   $('core').disabled=$('mode').value==='local'
   for (const opt of $('core').options) opt.disabled=!!(opt.value && n && !engine(n,opt.value))
   $('advice').textContent=(core?'首选使用 '+core+'。':'')+(b?'备用使用 '+(failover||'不可用')+'，切换后出口地区可能改变。':'选择备用节点后自动检测主备，首选恢复后切回。')
@@ -406,35 +579,50 @@ async function save(action,body) {
     $('apply').disabled=false
   }
 }
-async function check(ids, saved=false, mode='auto') {
+async function check(ids, saved=false, mode='auto', speed=false) {
   if (testing||busy) return
+  if (data.paused) return notice('代理已暂停，请先启动',true)
+  if (!ids.length) return notice('当前列表没有可检测的节点',true)
   testing=true
   cancelTests=false
-  $('testAll').innerHTML=icon('stop')+'停止检测'
-  let done=0, ok=0
-  for (const id of ids) {
-    if (cancelTests) break
-    const key=saved?id:testKey(nodes.get(id),mode)
-    tests.set(key,{label:'检测中'})
+  const trigger=$(speed?'speedAll':'testAll'), other=$(speed?'testAll':'speedAll')
+  const previous=trigger.innerHTML, results=speed?speeds:tests
+  if (!$('edit').open) notice()
+  trigger.innerHTML=icon('stop')+'停止检测'
+  other.disabled=$('scan').disabled=true
+  let next=0, done=0, ok=0
+  const draw=()=>{
     if ($('edit').open) picks()
-    else render()
-    try {
-      const v=await api('probe',saved?{saved:id}:{node:id,mode})
-      const label=v.ok?(v.country || '已连通，地区未知')+' · '+v.ms+' ms':v.reason || '检测失败'
-      tests.set(key,{label,warn:!v.ok||!v.country})
-      if (v.ok) ok++
-    } catch(e) {
-      tests.set(key,{label:e.message || '不可用',warn:true})
-      if ($('edit').open) $('message').textContent=e.message
-      else notice(e.message,true)
-    }
-    done++
-    if (ids.length>1) notice('检测进度 '+done+' / '+ids.length+'，通过 '+ok+' 条')
+    else if (tab==='nodes'||(tab==='status'&&section==='ports')) render()
   }
-  testing=false
-  $('testAll').innerHTML=icon('pulse')+'检测列表'
-  if ($('edit').open) picks()
-  else render()
+  async function worker() {
+    while (!cancelTests && next<ids.length) {
+      const id=ids[next++], key=saved?id:testKey(nodes.get(id),mode)
+      results.set(key,{label:speed?'测速中':'检测中'})
+      draw()
+      try {
+        const v=await api(speed?'latency':'probe',saved?{saved:id}:{node:id,mode})
+        const label=!v.ok?v.reason||'检测失败':speed?'已连通':(v.country || '已连通，地区未知')+(saved?' · '+v.ms+' ms':'')
+        results.set(key,{...v,label,warn:!v.ok||(!speed&&!v.country),time:Date.now()})
+        if (v.ok) ok++
+      } catch(e) {
+        results.set(key,{label:e.message||'检测未完成',warn:true})
+        if ($('edit').open) $('message').textContent=e.message
+        else if (!cancelTests) notice(e.message,true)
+      }
+      done++
+      if (ids.length>1 && tab==='nodes' && !cancelTests) notice('已检测 '+done+' / '+ids.length+' 条，连通 '+ok+' 条')
+    }
+  }
+  try {
+    await Promise.all(Array.from({length:Math.min(data.dns?3:1,ids.length)},worker))
+    if (cancelTests && tab==='nodes') notice('已停止，完成 '+done+' / '+ids.length+' 条')
+  } finally {
+    testing=false
+    trigger.innerHTML=previous
+    other.disabled=$('scan').disabled=false
+    draw()
+  }
 }
 function expandLabel(allOpen) {
   $('expand').innerHTML=allOpen?icon('collapse')+'全部收起':icon('expand')+'全部展开'
@@ -468,6 +656,8 @@ $('list').onclick=e=>{
   const a=b.dataset
   if (a.assign) open([a.assign])
   if (a.probe) check([a.probe])
+  if (a.speed) check([a.speed],false,'auto',true)
+  if (a.dns) runDns(a.dns)
   if (a.check) check([a.check],true)
   if (a.remove && !testing) remove(a.remove)
   if (a.path) save('path',{version:data.version,path:$('path').value})
@@ -479,10 +669,16 @@ function renderResults() {
   if (offset < -1) window.scrollBy(0,offset)
 }
 function updateNav() {
+  for (const b of document.querySelectorAll('[data-software]')) {
+    const active=tab==='nodes' && b.dataset.software===software
+    b.classList.toggle('active',active)
+    if (active) b.setAttribute('aria-current','page')
+    else b.removeAttribute('aria-current')
+  }
   for (const b of document.querySelectorAll('nav [data-tab],nav [data-section]')) {
     const active=b.dataset.section?tab==='status' && section===b.dataset.section:b.dataset.tab===tab
     b.classList.toggle('active',active || b.dataset.tab==='accounts' && accountView())
-    if (active && b.dataset.tab!=='status') b.setAttribute('aria-current','page')
+    if (active && b.dataset.tab!=='status' && !(b.dataset.tab==='nodes' && software)) b.setAttribute('aria-current','page')
     else b.removeAttribute('aria-current')
   }
   for (const b of document.querySelectorAll('[data-fold]')) {
@@ -497,15 +693,20 @@ function fold(key,shut) {
   folded[key]=shut
   updateNav()
   const prefs={...folded}
+  if (!data.dns) delete prefs.nodes
   navSave=navSave.then(()=>api('navigation',prefs)).catch(()=>notice('折叠状态仅在本次页面生效',true))
 }
 document.querySelector('nav').onclick=e=>{
   const b=e.target.closest('button')
   if (!b || !data || !$('problem').hidden) return
   const key=b.dataset.fold || b.dataset.tab
-  if (b.dataset.fold || (key===tab && key in folded)) return fold(key,!folded[key])
+  if (b.dataset.fold || (key===tab && key in folded && !(key==='nodes' && software))) return fold(key,!folded[key])
   if (testing && tab==='nodes') cancelTests=true
-  tab=b.dataset.section?'status':key
+  software=b.dataset.software || ''
+  tab=software?'nodes':b.dataset.section?'status':key
+  $('source').value=''
+  sourceMenu()
+  if (key==='nodes' && folded.nodes) fold('nodes',false)
   section=b.dataset.section || 'ports'
   if (key==='status' && folded.status) fold('status',false)
   selected.clear()
@@ -527,7 +728,7 @@ $('backup').onchange=plan
 $('mode').onchange=()=>{ if ($('mode').value!=='independent') $('core').value=''; picks() }
 $('core').onchange=()=>{ if ($('core').value) $('mode').value='independent'; picks() }
 $('search').oninput=()=>{ collapsedResults.clear(); renderResults() }
-$('source').onchange=renderResults
+for (const id of ['source','order','hideFailed','hideOld']) $(id).onchange=renderResults
 $('batch').onclick=()=>open([...selected])
 $('clear').onclick=()=>{selected.clear();render()}
 $('retry').onclick=()=>{
@@ -539,7 +740,12 @@ $('retry').onclick=()=>{
 $('refresh').onclick=()=> $('problem').hidden ? refresh(true) : $('retry').click()
 $('scan').onclick=()=>refresh(true,true)
 $('try').onclick=()=>check([primary],false,selectedMode())
-$('testAll').onclick=()=>{if(testing) cancelTests=true; else check(currentNodes().filter(n=>n.local||n.engine).map(n=>n.id))}
+for (const id of ['speedAll','testAll']) $(id).onclick=()=>{
+  if (testing) {
+    cancelTests=true
+    $(id).textContent='正在停止…'
+  } else check(currentNodes().filter(n=>n.local||n.engine).map(n=>n.id),false,'auto',id==='speedAll')
+}
 $('edit').oncancel=e=>{if(busy)e.preventDefault()}
 $('cancel').onclick=$('close').onclick=()=>{if (!busy) $('edit').close()}
 $('apply').onclick=()=>{

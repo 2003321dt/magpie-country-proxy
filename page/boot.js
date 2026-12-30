@@ -48,7 +48,8 @@ async function connect() {
     }
     navigate(service, bridge)
   } catch (err) {
-    message.textContent = err.message || '无法获取 Magpie 的插件设置，请重试。'
+    message.textContent = (err.message || '无法获取 Magpie 的插件设置。') +
+      ' 若刚更换了插件目录，请重新加载整个 Magpie 窗口，再从侧栏打开代理管理器。'
     retry.hidden = false
   }
 }

@@ -23,7 +23,11 @@
       <button data-tab="own">单独设置<b id="ownCount">–</b></button>
       <button data-tab="inherit">跟随供应商<b id="inheritCount">–</b></button>
     </div>
-    <button data-tab="nodes" data-icon="route">本地节点<b id="nodeCount">–</b></button>
+    <div class="nav-head">
+      <button data-tab="nodes" data-icon="route">本地节点<b id="nodeCount">–</b></button>
+      <button data-fold="nodes" data-icon="arrow" aria-controls="programs" aria-label="本地软件" aria-expanded="true"></button>
+    </div>
+    <div id="programs" class="sub" hidden></div>
     <div class="nav-head">
       <button data-tab="status" data-icon="settings">高级设置</button>
       <button data-fold="status" data-icon="arrow" aria-controls="sections" aria-label="高级设置子项" aria-expanded="false"></button>
@@ -31,6 +35,7 @@
     <div id="sections" class="sub" hidden>
       <button data-section="ports">已保存代理与端口</button>
       <button data-section="sources">节点来源</button>
+      <button data-section="dns">DNS 与安全</button>
       <button data-section="runtime">运行与日志</button>
     </div>
   </nav>
@@ -48,10 +53,19 @@
       </div>
       <select id="source" aria-label="节点来源" hidden></select>
       <button id="scan" data-icon="refresh" hidden>重新扫描</button>
-      <button id="testAll" data-icon="pulse" class="primary" hidden>检测列表</button>
+      <button id="testAll" data-icon="globe" hidden>检测出口</button>
+      <button id="speedAll" data-icon="pulse" class="primary" hidden>快速测速</button>
       <button id="expand" class="quiet" hidden>全部展开</button>
       <button id="clear" data-icon="close" class="quiet" hidden>清空选择</button>
       <button id="batch" class="primary" disabled>批量配置<span id="selected" hidden></span></button>
+    </div>
+    <div id="nodeFilters" hidden>
+      <select id="order" aria-label="节点排序">
+        <option value="">默认排序</option><option value="speed">延迟从低到高</option>
+        <option value="country">按出口地区</option><option value="status">可用优先</option>
+      </select>
+      <label><input type="checkbox" id="hideFailed">隐藏不可用</label>
+      <label title="配置文件已超过 90 天未修改"><input type="checkbox" id="hideOld">隐藏历史配置</label>
     </div>
   </div>
   <section id="problem" class="box" hidden>
@@ -78,6 +92,7 @@
         <div id="picks" role="radiogroup" aria-label="首选节点"></div>
         <div class="split"><span id="plan" role="status"></span><button id="try" data-icon="pulse">检测首选</button></div>
         <label>连接方式<select id="mode"><option value="auto">自动推荐</option><option value="independent">插件独立代理</option><option value="local">本地客户端联动</option></select></label>
+        <p id="risk" class="info alert" hidden>首选或备用节点未启用传输加密，认证信息或流量可能明文传输。</p>
         <details id="advanced"><summary>高级选项</summary>
           <label>独立内核<select id="core"><option value="">自动选择</option><option value="xray">Xray</option><option value="mihomo">Mihomo</option></select></label>
           <label>备用节点<select id="backup"></select></label>

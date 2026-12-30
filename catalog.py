@@ -4,11 +4,14 @@ import json
 import os
 import re
 import sqlite3
+import struct
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
 import psutil
+import win32api
+import win32con
 import yaml
 
 BASE = Path(__file__).resolve().parents[1]
@@ -158,6 +161,46 @@ def clashnodes(path, live):
                node if usable else None, links.get(name) if unique else None)
 
 
+PROGRAMS = {'v2rayN': ('v2rayn.exe',), 'Clash': ('clash.exe', 'clash for windows.exe', 'clash-win64.exe'),
+            'Clash Verge': ('clash-verge.exe',), 'Clash Party': ('mihomo-party.exe', 'clash-party.exe'),
+            'Mihomo': ('mihomo.exe',)}
+
+
+def app_icons():
+    # 只按数据文件打开本机程序的首组图标资源，不运行程序，不加载 DLL 代码。
+    files = {}
+    for proc in psutil.process_iter(['name']):
+        name = (proc.info['name'] or '').lower()
+        for label, names in PROGRAMS.items():
+            if name in names and label not in files:
+                try:
+                    files[label] = Path(proc.exe())
+                except (OSError, psutil.Error):
+                    pass
+    for directory in installations():
+        if (directory / 'v2rayN.exe').is_file():
+            files.setdefault('v2rayN', directory / 'v2rayN.exe')
+            break
+    icons = {}
+    for label, path in files.items():
+        try:
+            handle = win32api.LoadLibraryEx(str(path), 0, win32con.LOAD_LIBRARY_AS_DATAFILE)
+            try:
+                first = win32api.EnumResourceNames(handle, win32con.RT_GROUP_ICON)[0]
+                group = win32api.LoadResource(handle, win32con.RT_GROUP_ICON, first)
+                entries = struct.iter_unpack('<BBBBHHIH', group[6:])
+                # 首选 32 像素的高色深版本，保留原图像数据。
+                entry = min(entries, key=lambda e: (abs((e[0] or 256)-32), -e[5]))
+                raw = win32api.LoadResource(handle, win32con.RT_ICON, entry[-1])
+                if len(raw) == entry[-2] and len(raw) <= 256 * 1024:
+                    icons[label] = struct.pack('<HHHBBBBHHII', 0, 1, 1, *entry[:-1], 22) + raw
+            finally:
+                win32api.FreeLibrary(handle)
+        except (win32api.error, OSError, IndexError, struct.error, ValueError):
+            continue
+    return icons
+
+
 def sources(custom):
     home = Path.home()
     app = Path(os.environ.get('APPDATA', home))
@@ -178,14 +221,14 @@ def sources(custom):
 
     for folder in installations():
         add(folder / 'guiConfigs/guiNDB.db', 'v2rayN')
-    for p in live:
-        add(p, '运行中的 Mihomo')
     for d, label in [(app / 'io.github.clash-verge-rev.clash-verge-rev', 'Clash Verge'),
                      (app / 'io.github.clash-verge-rev.clash-verge-rev/profiles', 'Clash Verge'),
                      (app / 'mihomo-party', 'Clash Party'), (app / 'clash-party', 'Clash Party'),
                      (app / 'mihomo-party/work', 'Clash Party'), (app / 'v2rayN', 'v2rayN'),
                      (home / '.config/clash', 'Clash'), (home / '.config/mihomo', 'Mihomo')]:
         scan(d, label)
+    for p in live:
+        add(p, 'Mihomo')
     if custom:
         folder = Path(custom)
         if not folder.is_absolute() or str(folder).startswith('\\\\') or not folder.exists():
@@ -193,9 +236,10 @@ def sources(custom):
         if folder.is_dir():
             scan(folder, '手动')
         elif folder.name.lower() == 'guindb.db' or folder.suffix.lower() in ('.yaml', '.yml'):
-            add(folder, '手动')
+            add(folder, 'v2rayN' if folder.suffix.lower() == '.db' else '手动')
         else:
             raise ValueError('请选择 guiNDB.db 或 YAML 文件')
+    processes = {(p.info['name'] or '').lower() for p in psutil.process_iter(['name'])}
     result, errors = {}, 0
     for path, label in paths.items():
         source = ident(str(path).casefold())
@@ -203,10 +247,13 @@ def sources(custom):
             rows = list(v2nodes(path) if path.name.lower() == 'guindb.db' else clashnodes(path, live.get(path)))
             if not rows:
                 continue
+            modified = int(path.stat().st_mtime)
+            running = path in live or bool(label != 'Mihomo' and processes.intersection(PROGRAMS.get(label, ())))
             for key, name, group, kind, cfg, link in rows:
                 # 订阅内标识不变时若服务器或凭据变化，也须用户重新确认。
                 ref = ident(source, key, cfg)
-                result[ref] = dict(id=ref, source=source, client=label + ' · ' + title(path.stem),
+                result[ref] = dict(id=ref, source=source, software=label, running=running, modified=modified,
+                                   client=label + ' · ' + title(path.stem),
                                    group=group, name=name, kind=kind, config=cfg, link=link)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error, yaml.YAMLError, RecursionError):
             errors += 1
