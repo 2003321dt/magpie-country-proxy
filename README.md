@@ -6,7 +6,7 @@
 
 本版已在 Magpie 0.1.8045 和 64 位 Python 3.11.8 下验证。需要系统 `curl.exe`。独立代理模式还需要支持所选节点的 Xray 或 Mihomo，以及可用的物理 IPv4 网卡。
 
-1. 将仓库放在可信目录。插件会检查上级目录，发现 `ports.py` 时会执行它来维护旧版地区入口。独立使用无需这个脚本，仓库也不包含旧版 14 个地区入口。
+1. 将仓库放在可信目录。Magpie 可以直接加载包含 `package.json` 的仓库根目录。独立使用无需地区脚本。若未配置 `local/paths.json`，插件会沿用旧版布局，发现上级目录的 `ports.py` 时会执行它来维护地区入口。
 2. 在仓库根目录打开 PowerShell，创建虚拟环境并安装 [Python 依赖](requirements.txt)。以下命令只为当前终端及其子进程指定 Python。
 
    ```powershell
@@ -17,6 +17,25 @@
 
 3. 插件可从运行中的 v2rayN 查找内核。使用其他安装位置时，在启动 Magpie 前将 `MAGPIE_XRAY` 或 `MAGPIE_MIHOMO` 设为可信内核的可执行文件绝对路径。
 4. 在同一终端运行 `magpie plugin add "$($PWD.Path)"` 添加本地插件。确认 Magpie 网关从设置好环境变量的环境启动。以后从桌面启动时，也要让启动器能找到同一个 Python 环境。插件以 Python 隔离模式运行，无法读取仅安装在用户站点的包。
+
+## 直接从仓库运行
+
+只在 Magpie 中注册一次仓库根目录。前端改动刷新页面即可查看，插件入口和 Python 改动需重载插件。切换分支或拉取代码也会影响运行中的插件。
+
+可在仓库根目录创建仅本机使用的 `local/paths.json`。以下示例中的路径请换成可信的绝对路径。
+
+```json
+{
+  "python": "D:/Python311/pythonw.exe",
+  "v2rayN": "D:/Apps/v2rayN"
+}
+```
+
+两个字段均可省略。环境变量 `MAGPIE_PROXY_PYTHON` 优先于文件中的 Python 路径。v2rayN 目录应包含 `guiConfigs/guiNDB.db` 和 `bin`，以便客户端退出后仍能读取节点和查找内核。
+
+配置文件存在时，插件只在 `local/` 中查找地区脚本 `ports.py` 和状态 `running.json`。只使用可信脚本。若地区脚本从 `paths.json` 读取 v2rayN 目录，请保留 `v2rayN` 字段。
+
+Git 会忽略整个 `local/` 目录。克隆仓库不会携带本机路径、地区脚本、运行数据或备份。迁移或清理仓库前，请单独备份该目录。
 
 ## 分配代理
 

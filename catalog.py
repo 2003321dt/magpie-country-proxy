@@ -97,7 +97,8 @@ def v2nodes(path):
 
 def installations():
     """已存在的受信任程序位置。用户选择的 YAML 所在目录不用于查找可执行程序。"""
-    folders = [V2]
+    configured = os.environ.get('MAGPIE_V2RAYN_DIR')
+    folders = [Path(configured)] if configured and Path(configured).is_absolute() else [V2]
     for proc in psutil.process_iter(['name']):
         if (proc.info['name'] or '').lower() == 'v2rayn.exe':
             try:

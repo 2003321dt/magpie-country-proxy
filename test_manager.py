@@ -1,5 +1,6 @@
 """Windows 下运行 python -B -m unittest -v test_manager，使用独立配置和模拟账号。"""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,8 @@ from unittest.mock import Mock, patch
 import win32crypt
 
 import bindings
+import catalog
+import manager
 import routes
 from routes import Problem
 
@@ -114,6 +117,38 @@ class ProxyTest(unittest.TestCase):
         self.assertNotIn(b'127.0.0.1:11001', encrypted)
         recovered = json.loads(win32crypt.CryptUnprotectData(encrypted, None, None, None, 1)[1])
         self.assertEqual(json.loads(recovered['settings.json']), json.loads(before[0]))
+
+
+class LocalInstallTest(unittest.TestCase):
+    def test_v2rayn_directory_without_running_client(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temp:
+            home = Path(temp).resolve()
+            db = home / 'guiConfigs/guiNDB.db'
+            db.parent.mkdir()
+            db.touch()
+            with (
+                patch.dict(os.environ, {'MAGPIE_V2RAYN_DIR': str(home), 'APPDATA': str(home)}),
+                patch.object(Path, 'home', return_value=home),
+                patch('catalog.psutil.process_iter', return_value=[]),
+                patch('catalog.v2nodes', return_value=[]) as read,
+            ):
+                catalog.sources('')
+                read.assert_called_once_with(db)
+
+    def test_local_pause_resumes_when_cleared(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temp:
+            root = Path(temp)
+            state = root / 'local/running.json'
+            state.parent.mkdir()
+            with patch.object(manager, 'REGIONAL_STATE', state), patch('manager.routes.Pool') as pool:
+                service = manager.Manager(root, 1)
+                state.write_text('{"stopped_at": 1}', encoding='utf8')
+                service.load_routes()
+                pool.return_value.reconcile.assert_called_with([], {}, True)
+                state.write_text('{}', encoding='utf8')
+                service.load_routes()
+                pool.return_value.reconcile.assert_called_with([], {}, False)
+
 
 class RoutingTest(unittest.TestCase):
     def test_core_capabilities(self):

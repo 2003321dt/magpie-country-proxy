@@ -1,13 +1,11 @@
 import { readFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const folder = fileURLToPath(new URL("../", import.meta.url))
 const pageFolder = fileURLToPath(new URL("./", import.meta.url))
-const legacy = existsSync(join(folder, "ports.py"))
-const bundledPython = join(folder, "../../python/pythonw.exe")
-const python = process.env.MAGPIE_PROXY_PYTHON || (existsSync(bundledPython) ? bundledPython : Bun.which("pythonw.exe"))
+const local = join(pageFolder, "local")
+const pathsFile = join(local, "paths.json")
 const interval = 15_000
 
 async function readJSON(path) {
@@ -30,6 +28,21 @@ function alive(pid) {
 }
 
 export default async function countryProxy({ client, directory }, options = {}) {
+  // 配置本机路径后，地区脚本和状态只从仓库的 local 目录读取。
+  const standalone = existsSync(pathsFile)
+  const folder = standalone ? local : fileURLToPath(new URL("../", import.meta.url))
+  const legacy = existsSync(join(folder, "ports.py"))
+  const paths = standalone ? await readJSON(pathsFile) : {}
+  for (const key of ["python", "v2rayN"]) {
+    if (paths[key] !== undefined && (typeof paths[key] !== "string" || !isAbsolute(paths[key]))) {
+      throw new Error("local/paths.json 中的 " + key + " 必须是绝对路径")
+    }
+  }
+  const bundledPython = join(folder, "../../python/pythonw.exe")
+  const python = process.env.MAGPIE_PROXY_PYTHON || paths.python ||
+    (!standalone && existsSync(bundledPython) ? bundledPython : Bun.which("pythonw.exe"))
+  const managerEnv = { ...process.env, MAGPIE_PROXY_REGIONAL_DIR: folder }
+  if (paths.v2rayN) managerEnv.MAGPIE_V2RAYN_DIR = paths.v2rayN
   const port = Number(options?.port ?? 17389)
   let service
   let retries = []
@@ -59,7 +72,7 @@ export default async function countryProxy({ client, directory }, options = {}) 
           retries.push(Date.now())
           service = Bun.spawn([python, "-I", "-B", "-X", "utf8", join(pageFolder, "manager.py"),
             directory, String(gateway.pid), String(process.pid), String(port)], {
-            cwd: pageFolder, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true,
+            cwd: pageFolder, env: managerEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true,
           })
           delay = 3000
         } else {

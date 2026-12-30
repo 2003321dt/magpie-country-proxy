@@ -15,6 +15,7 @@ from pathlib import Path
 import psutil
 
 ROOT = Path(__file__).resolve().parent
+REGIONAL_STATE = Path(os.environ.get('MAGPIE_PROXY_REGIONAL_DIR', ROOT.parent)) / 'running.json'
 sys.path.insert(0, str(ROOT))
 import bindings
 import catalog
@@ -83,11 +84,10 @@ class Manager:
         return bindings.Snapshot(self.directory, self.work, rows)
 
     def regional(self):
-        path = ROOT.parent / 'running.json'
-        if not path.exists():
+        if not REGIONAL_STATE.exists():
             return None
         try:
-            state = bindings.decode(path.read_bytes())
+            state = bindings.decode(REGIONAL_STATE.read_bytes())
             proc = psutil.Process(state['pid'])
             if proc.create_time() == state['created'] and proc.name().lower() == 'xray.exe':
                 return len(catalog.listening(proc).intersection(range(11001, 11015)))
@@ -154,8 +154,7 @@ class Manager:
                     raise Problem('无效的专属入口')
                 if addresses.get(key) == bindings.url(r['port']):
                     active.append(r)
-        stopped = ROOT.parent / 'running.json'
-        self.paused = bool(stopped.exists() and bindings.decode(stopped.read_bytes()).get('stopped_at'))
+        self.paused = bool(REGIONAL_STATE.exists() and bindings.decode(REGIONAL_STATE.read_bytes()).get('stopped_at'))
         self.current = active
         self.pool.reconcile(active, self.nodes, self.paused)
 

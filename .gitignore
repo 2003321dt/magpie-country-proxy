@@ -2,6 +2,7 @@
 .env
 .env.*
 .config/
+/local/
 country-proxy/
 *.json
 !/package.json
