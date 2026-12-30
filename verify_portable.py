@@ -24,7 +24,7 @@ def verify():
             for name in z.namelist():
                 assert name.startswith('magpie-country-proxy/')
                 path = name.split('/', 1)[1].lower()
-                assert not path.startswith(('local/', 'country-proxy/', '.git/', 'page/manager-ready-'))
+                assert not path.startswith(('local/', 'country-proxy/', '.git/', 'page/manager-'))
                 assert path == 'package.json' or not path.endswith(('.json', '.db', '.yaml', '.yml', '.dpapi'))
                 assert not path.endswith('.exe') or path in (
                     'runtime/python.exe', 'runtime/pythonw.exe', 'runtime/cores/xray.exe', 'runtime/cores/mihomo.exe')
@@ -32,6 +32,7 @@ def verify():
         plugin = Path(directory) / 'magpie-country-proxy'
         manifest = json.loads((plugin / 'package.json').read_bytes())
         assert manifest['portable'] is True and manifest['version'] == version
+        assert (plugin / 'runtime.mjs').is_file()
         assert manifest['coreVersions'] == {name: spec[1] for name, spec in CORES.items()}
         for name, (repo, tag, _, _, _, digest) in CORES.items():
             source = plugin / 'runtime/sources' / f"{repo.split('/')[1]}-{tag}-source.zip"

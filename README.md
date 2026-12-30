@@ -37,6 +37,16 @@
 
 </details>
 
+## 从 Magpie 插件中心安装
+
+1. 在 Windows x64 上打开 Magpie 的插件中心，搜索 `magpie-country-proxy` 或「代理管理器」。核对项目地址和权限后安装并启用。目录同步前，也可以将本仓库的 GitHub 地址粘贴到插件安装框。
+2. 保持 Magpie 网关运行。首次启动使用系统的 `curl.exe` 从本项目的 v2.5.0 GitHub Release 下载约 54 MB 的压缩包，核对 SHA-256 后用系统的 `tar.exe` 仅提取 `runtime/`。插件代码使用当前安装的版本。无需单独安装 Python、Xray 或 Mihomo。
+3. 打开「代理管理器 → 高级设置 → 本地代理环境」，确认内置 Python 和两个内核均已加载。使用自己的代理客户端或节点配置，按下文分配代理。
+
+运行环境缓存在 Magpie 数据目录的 `country-proxy/runtime-*`，每次启动管理服务前都会校验文件。下载或校验失败时会停止启动。请检查网络和磁盘空间，重启网关后再试。若缓存损坏，请先退出网关，将对应的 `runtime-*` 目录改名保留，再启动网关。保留同目录下的绑定、设置和备份。无法连接 GitHub 时可在其他设备下载免安装包。
+
+通过本地仓库加载时仍使用源码版的环境和路径配置。已使用本地仓库或免安装版时，请避免在同一网关重复安装。
+
 ## Windows x64 免安装版
 
 1. 下载对应版本的 `magpie-country-proxy-v版本号-windows-x64.zip` 及同名 `.sha256` 文件。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对压缩包。GitHub 自动生成的源码压缩包不含运行环境。
@@ -146,6 +156,7 @@ Magpie 0.1.8045 按本次运行和插件注册路径生成页面地址。迁移�
 - 本机管理端口适用于可信的单用户环境，请勿转发到外网。插件通过 Magpie 的 `providers:list` 权限读取供应商图标。
 - 确认保存后，插件会按需更新 Magpie 配置目录下的 `settings.json`、`providers.json` 和 `country-proxy/routes.json`。专属入口使用 `127.0.0.1` 的 12001 至 13000 端口。下次写入会替换 Windows DPAPI 加密的备份 `country-proxy/previous.dpapi`。
 - 请勿提交或分享账号配置、节点数据库、订阅、日志或备份。停用插件前，先将使用专属入口的账号和供应商改回继承或其他可用代理，再移除未引用的入口。
+- 使用本地仓库开发时，把私人路径和地区脚本放在已忽略的 `local/`。推送前用 `git status --short` 和 `git diff --cached` 核对待提交内容，另行检查图片和提交历史。忽略规则不会保护已跟踪文件中的个人信息。
 
 ## 本地验证
 
@@ -154,6 +165,7 @@ Magpie 0.1.8045 按本次运行和插件注册路径生成页面地址。迁移�
 ```powershell
 .\.venv\Scripts\python.exe -B -X utf8 -m unittest -v test_manager
 node --check index.mjs
+node --test test_runtime.mjs
 node --check page/boot.js
 node --check ui/app.js
 ```

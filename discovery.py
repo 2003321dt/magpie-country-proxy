@@ -3,7 +3,6 @@ import json
 import os
 import platform
 import re
-import sys
 import winreg
 from pathlib import Path
 
@@ -222,7 +221,7 @@ def inspect(live, manual):
                           running=True, modified=0, config=cfg, link=None if cfg else link, endpoint=link)
     report = dict(system=system, ports=entries, apps=client_status(live), python=platform.python_version(),
                   coreVersions=routes.PACKAGE.get('coreVersions', {}),
-                  bundled=Path(sys.executable).parent == Path(__file__).resolve().parent / 'runtime',
+                  bundled=routes.BUNDLED_CORES is not None,
                   curl=(Path(os.environ['SystemRoot']) / 'System32/curl.exe').is_file(),
                   xray=bool(routes.xray()), mihomo=bool(routes.mihomo()))
     return report, found

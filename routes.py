@@ -10,6 +10,7 @@ import socket
 import socketserver
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -23,6 +24,9 @@ from catalog import installations, listening, registered_apps, program_roots
 ROOT = Path(__file__).resolve().parent
 PACKAGE = json.loads((ROOT / 'package.json').read_bytes())
 BUNDLED_CORES = ROOT / 'runtime/cores' if PACKAGE.get('portable') is True else None
+if os.environ.get('MAGPIE_PROXY_CENTER') == '1' and ROOT.parent.name == 'node_modules':
+    BUNDLED_CORES = Path(sys.executable).resolve().parent / 'cores'
+    PACKAGE['coreVersions'] = PACKAGE['centerCoreVersions']
 
 
 class Problem(Exception):

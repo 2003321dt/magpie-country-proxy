@@ -4,6 +4,8 @@
 .config/
 /local/
 /page/manager-ready-*.svg
+/page/manager-setup-*.svg
+/page/manager-failed-*.svg
 country-proxy/
 *.json
 !/package.json

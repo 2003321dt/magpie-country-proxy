@@ -1,16 +1,20 @@
 {
   "name": "magpie-country-proxy",
-  "version": "2.5.0",
+  "version": "2.6.0",
+  "keywords": ["magpie-page"],
+  "centerCoreVersions": { "Xray": "v26.12.22", "Mihomo": "v1.19.36" },
+  "repository": "https://github.com/2003321dt/magpie-country-proxy",
   "private": true,
   "license": "MIT",
   "type": "module",
   "main": "./index.mjs",
   "description": "读取本地 v2rayN 和 Clash 节点，为 Magpie 供应商与账号分配代理。",
   "magpie": {
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CjxyZWN0IHdpZHRoPSI0OCIgaGVpZ2h0PSI0OCIgcng9IjEzIiBmaWxsPSIjMTI2ODViIi8+CjxwYXRoIHN0cm9rZT0id2hpdGUiIHN0cm9rZS13aWR0aD0iMyIgZD0iTTE0IDE0aDE1YTYgNiAwIDAgMSAwIDEySDE4YTUgNSAwIDAgMCAwIDEwaDE1Ii8+CjxjaXJjbGUgY3g9IjE0IiBjeT0iMTQiIHI9IjUiIGZpbGw9IiM5ZWYyYmEiLz48Y2lyY2xlIGN4PSIzNCIgY3k9IjM2IiByPSI0IiBmaWxsPSJ3aGl0ZSIvPgo8L3N2Zz4K",
     "name": "代理管理器",
     "summary": {
-      "zh": "账号分流、节点检测和原生代理联动，保留原有地区入口。",
-      "en": "Assign local proxy nodes to providers and accounts and keep Magpie's saved proxies in sync."
+      "zh": "为供应商和账号分配节点，检测延迟与出口。Windows x64 首次启动从 GitHub 下载约 54 MB 的 Python 和代理内核。",
+      "en": "Route accounts and test proxies on Windows x64. First launch downloads Python and proxy engines from GitHub (54 MB)."
     },
     "permissions": ["providers:list"],
     "page": {
