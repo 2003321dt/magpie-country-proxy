@@ -33,6 +33,7 @@
       <button data-fold="status" data-icon="arrow" aria-controls="sections" aria-label="高级设置子项" aria-expanded="false"></button>
     </div>
     <div id="sections" class="sub" hidden>
+      <button data-section="environment">本地代理环境</button>
       <button data-section="ports">已保存代理与端口</button>
       <button data-section="sources">节点来源</button>
       <button data-section="dns">DNS 与安全</button>
@@ -92,6 +93,7 @@
         <div id="picks" role="radiogroup" aria-label="首选节点"></div>
         <div class="split"><span id="plan" role="status"></span><button id="try" data-icon="pulse">检测首选</button></div>
         <label>连接方式<select id="mode"><option value="auto">自动推荐</option><option value="independent">插件独立代理</option><option value="local">本地客户端联动</option></select></label>
+        <p id="follow" class="info alert" hidden>本机入口跟随客户端的分流规则与当前出口，切换节点可能改变地区。请保持客户端运行。</p>
         <p id="risk" class="info alert" hidden>首选或备用节点未启用传输加密，认证信息或流量可能明文传输。</p>
         <details id="advanced"><summary>高级选项</summary>
           <label>独立内核<select id="core"><option value="">自动选择</option><option value="xray">Xray</option><option value="mihomo">Mihomo</option></select></label>

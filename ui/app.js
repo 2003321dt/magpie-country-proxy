@@ -151,7 +151,7 @@ function paintSoftwareIcons() {
     img.src=src
   }
 }
-function softwareMenu() {
+function softwareGroups() {
   const grouped=new Map()
   for (const v of clients.values()) {
     const item=grouped.get(v.software) || {count:0,running:false}
@@ -159,6 +159,10 @@ function softwareMenu() {
     item.running ||= v.running
     grouped.set(v.software,item)
   }
+  return grouped
+}
+function softwareMenu() {
+  const grouped=softwareGroups()
   if (!grouped.has(software)) software=''
   $('programs').innerHTML=[...grouped].map(([name,v])=>{
     const state=!data.dns || name==='手动'?'':v.running?'运行中':'未检测到进程'
@@ -205,12 +209,13 @@ function update(next, force=false) {
     updateNav()
     return
   }
-  if (tab!=='status' || force || !document.activeElement?.matches('#path')) render()
+  if (tab!=='status' || force || !document.activeElement?.matches('#path,#localPort,#localKind')) render()
 }
 async function refresh(force=false, scan=false) {
   if (busy || $('edit').open || testing) return
   busy = true
-  const trigger = $(scan?'scan':'refresh')
+  const trigger = scan?($('detect') || $('scan')):$('refresh')
+  if (scan) notice('正在重新读取客户端配置和监听状态…')
   if (force) trigger.setAttribute('aria-busy','true')
   try {
     const next = await api(scan?'rescan':'state')
@@ -225,6 +230,10 @@ async function refresh(force=false, scan=false) {
     $('list').hidden=false
     if (next.dnsDiagnostics && (force || scan || !data)) loadSoftwareIcons()
     if (!data && next.folded) Object.assign(folded,next.folded)
+    if (!data && next.environment && !next.groups.some(g=>g.editable)) {
+      tab='status'
+      section='environment'
+    }
     if (force || external || changed || !data || Date.now()-lastIcons>=60000) loadIcons()
     update(next,force || changed)
     if (force || external || changed) notice(external?'已同步 Magpie 的最新设置':scan?'已重新读取本地配置':'')
@@ -285,6 +294,7 @@ function showAccounts() {
   $('meta').textContent=groups+' 家供应商 · '+count+' 个账号'
   $('expand').hidden=!groups
   expandLabel(opened===groups)
+  if (!data.groups.length) return '<div class="empty">暂无账号，请先在 Magpie 中配置供应商和账号。</div>'
   return table('accounts',['供应商与账号','当前代理','操作'],content)
 }
 function engine(node, mode='auto') {
@@ -335,7 +345,9 @@ function measurements(n) {
 }
 function showNodes() {
   const rows=currentNodes()
-  $('meta').textContent=rows.length+' 条节点 · '+new Set(rows.map(n=>n.source)).size+' 个来源'
+  const endpoints=rows.filter(n=>n.endpoint).length
+  $('meta').textContent=(rows.length-endpoints)+' 条节点'+(endpoints?' · '+endpoints+' 个入口':'')+
+    ' · '+new Set(rows.map(n=>n.source)).size+' 个来源'
   const content=rows.map(n=>{
     const disabled=!n.local && !n.engine
     const origin=[n.client,n.group,dateLabel(n)].filter(Boolean).join(' / ')
@@ -363,10 +375,48 @@ function showPorts() {
   }).join('')
   return table('ports',['代理入口','引用情况','检测结果','操作'],content)+data.missing.map(p=>'<div class="missing alert">端口 '+Number(p.port)+' 的代理已在原生设置删除'+button('remove',p.id,'忘记入口','trash',testing)+'</div>').join('')
 }
+function showEnvironment() {
+  const env=data.environment
+  if (!env) return '<p class="info alert">请在可以短暂断开专属连接时重载插件，启用本地环境检测。</p>'
+  const apps=softwareGroups()
+  apps.delete('本机入口')
+  apps.delete('手动')
+  for (const [name,running] of Object.entries(env.apps || {})) {
+    if (apps.has(name)) apps.get(name).running ||= running
+    else apps.set(name,{count:0,running})
+  }
+  const clientsHtml=[...apps].map(([name,v])=>'<div class="client"><span><i class="indicator'+(v.running?' on':'')+
+    '"></i>'+safe(name)+' · '+(v.running?'运行中':'未检测到进程')+'</span>'+badge(v.count+' 个节点')+'</div>').join('')
+  const ports=env.ports.map(p=>{
+    const n=nodes.get(p.id), usable=!!engine(n)
+    const source=[p.source,p.system && p.source!=='Windows'?'Windows 系统代理':'',p.kind].filter(Boolean).join(' · ')
+    const state=!n?badge(p.state,true):!usable?badge('缺少转换内核',true):badge(p.state)
+    return '<div class="client endpoint"><div><b>127.0.0.1:'+Number(p.port)+'</b><small>'+safe(source)+'</small></div>'+
+      '<div class="ops">'+state+(usable?testLabel(testKey(n))+button('probe',p.id,'检测出口','globe',testing):'')+
+      (p.manual?button('forget',p.port,'移除','trash',testing):'')+'</div></div>'
+  }).join('')
+  const tools=[['Xray',env.xray],['Mihomo',env.mihomo],['curl.exe',env.curl]]
+  $('meta').textContent=env.ports.filter(p=>p.id).length+' 个入口监听中'
+  return '<div class="settings environment"><div class="box info"><h3>'+icon('layers')+'代理客户端'+
+    '<button id="detect" data-detect="scan" '+(testing?'disabled':'')+'>'+icon('refresh')+'重新检测</button></h3>'+
+    (clientsHtml||'<p>未发现客户端。请先启动客户端，或在「节点来源」添加配置。</p>')+
+    '<p>Windows 系统代理 · '+safe(env.system)+'</p></div>'+
+    '<div class="box info"><h3>'+icon('pulse')+'运行环境</h3><div class="client">Python '+safe(env.python)+badge('依赖已加载')+'</div>'+
+    tools.map(([name,ok])=>'<div class="client">'+name+badge(ok?'已找到':'未找到',!ok)+'</div>').join('')+
+    (!env.curl?'<p class="risk">测速和出口检测需要系统 curl.exe。</p>':'')+'</div>'+
+    '<div class="box info endpoints"><h3>'+icon('port')+'本机入口</h3>'+
+    '<p>仅列出客户端、系统或你指定的端口。监听状态不能确认连通性，请先检测出口。</p>'+
+    (ports||'<p>尚未发现入口。请确认客户端已启用本机代理，或手动添加端口。</p>')+
+    '<div class="line"><select aria-label="本机协议" id="localKind">'+option('HTTP','HTTP')+option('SOCKS5','SOCKS5')+'</select>'+
+    '<span>127.0.0.1</span><input id="localPort" inputmode="numeric" maxlength="5" aria-label="本机端口" placeholder="端口号">'+
+    button('local','add','手动添加','check',testing)+'</div>'+
+    '<p>只添加可信、免认证的本机代理。混合端口选 HTTP，纯 SOCKS5 需要 Xray 或 Mihomo 转换。</p>'+
+    '<p>配置账号时，选择「指定本地节点 → 本机入口」。出口随客户端切换，客户端退出后入口不可用。</p></div></div>'
+}
 function showSources() {
   return '<div class="settings"><div class="box info"><h3>'+icon('folder')+'本地配置</h3><p>自动发现 v2rayN、Clash 与 Mihomo 配置。可另外指定安装目录、guiNDB.db 或 YAML 文件。留空恢复自动发现。</p>'+
     '<div class="line"><input id="path" aria-label="本机配置路径" placeholder="附加本机路径" value="'+safe(data.path)+'">'+button('path','save','应用路径','check')+'</div>'+
-    [...clients.values()].map(v=>'<div class="client"><span>'+safe([v.name,dateLabel(v),historical(v)?'历史配置':''].filter(Boolean).join(' · '))+'</span>'+badge(v.count+' 条')+'</div>').join('')+
+    [...clients.values()].filter(v=>v.software!=='本机入口').map(v=>'<div class="client"><span>'+safe([v.name,dateLabel(v),historical(v)?'历史配置':''].filter(Boolean).join(' · '))+'</span>'+badge(v.count+' 条')+'</div>').join('')+
     '<p>读取失败 '+Number(data.errors)+' 份 · 全局代理 '+safe(data.globalName)+'</p></div>'+
     '</div>'
 }
@@ -462,7 +512,7 @@ function render() {
   $('meta').textContent=''
   $('tools').classList.toggle('node-tools',tab==='nodes')
   $('search').placeholder = accounts?'搜索供应商、脱敏账号或节点':tab==='nodes'?'搜索节点、来源或协议':'搜索代理名称、地区或端口'
-  const content = accounts?showAccounts():advanced?{ports:showPorts,sources:showSources,dns:showDns,runtime:showRuntime}[section]():showNodes()
+  const content = accounts?showAccounts():advanced?{environment:showEnvironment,ports:showPorts,sources:showSources,dns:showDns,runtime:showRuntime}[section]():showNodes()
   $('list').innerHTML = content || '<div class="empty">'+icon('search')+'没有匹配的记录</div>'
   if ($('dnsMode')) {
     $('dnsMode').value=data.dns.mode==='invalid'?'auto':data.dns.mode
@@ -479,12 +529,13 @@ function plan() {
   const n=nodes.get(primary), b=nodes.get($('backup').value), mode=selectedMode()
   const core=engine(n,mode), failover=engine(b,mode)
   const test=n && tests.get(testKey(n,mode))
+  $('follow').hidden=!(n?.endpoint || b?.endpoint)
   $('risk').hidden=!(n?.risk || b?.risk)
   $('core').disabled=$('mode').value==='local'
   for (const opt of $('core').options) opt.disabled=!!(opt.value && n && !engine(n,opt.value))
   $('advice').textContent=(core?'首选使用 '+core+'。':'')+(b?'备用使用 '+(failover||'不可用')+'，切换后出口地区可能改变。':'选择备用节点后自动检测主备，首选恢复后切回。')
   const conflict=n===b && n?'主备节点不能相同':b&&!failover?'备用节点不支持当前连接方式':''
-  $('plan').textContent=!n?'请选择首选节点':conflict||n.name+' · '+(!core?'当前方式不可用':test?.label || (core==='本地联动'?core:'插件独立代理'))
+  $('plan').textContent=!n?'请选择首选节点':conflict||n.name+' · '+(!core?'当前方式不可用':test?.label || (n.endpoint?'跟随客户端':core==='本地联动'?core:'插件独立代理'))
   $('try').disabled=!core||testing
   $('apply').disabled=testing || $('choice').value==='node' && (!core || !!conflict)
 }
@@ -564,12 +615,14 @@ async function save(action,body) {
   busy=true
   $('apply').disabled=true
   $('message').textContent='正在校验并同步…'
+  if (action==='local-port') notice('正在核对本机入口…')
   try {
     const next=await api(action,body)
     $('edit').close()
     selected.clear()
     for (const key of proxies.keys()) tests.delete(key)
     update(next,true)
+    if (action==='local-port') return notice(body.remove?'已移除手动入口':'已添加本机入口，请检测出口')
     notice(action==='apply'?'绑定已保存。请刷新已打开的 Magpie 原生设置。':action==='path'?'已更新本地来源':'入口已移除')
   } catch(e) {
     if ($('edit').open) $('message').textContent=e.message
@@ -593,7 +646,7 @@ async function check(ids, saved=false, mode='auto', speed=false) {
   let next=0, done=0, ok=0
   const draw=()=>{
     if ($('edit').open) picks()
-    else if (tab==='nodes'||(tab==='status'&&section==='ports')) render()
+    else if (tab==='nodes'||(tab==='status'&&['ports','environment'].includes(section))) render()
   }
   async function worker() {
     while (!cancelTests && next<ids.length) {
@@ -660,6 +713,13 @@ $('list').onclick=e=>{
   if (a.dns) runDns(a.dns)
   if (a.check) check([a.check],true)
   if (a.remove && !testing) remove(a.remove)
+  if (a.detect) refresh(true,true)
+  if (a.forget) save('local-port',{version:data.version,port:Number(a.forget),remove:true})
+  if (a.local) {
+    const value=$('localPort').value.trim()
+    if (!/^[0-9]{1,5}$/.test(value)) return notice('请填写本机端口号',true)
+    save('local-port',{version:data.version,port:Number(value),kind:$('localKind').value})
+  }
   if (a.path) save('path',{version:data.version,path:$('path').value})
 }
 // 在长列表中切换页签或筛选时，从工具栏下方的第一条结果开始显示。
@@ -707,7 +767,7 @@ document.querySelector('nav').onclick=e=>{
   $('source').value=''
   sourceMenu()
   if (key==='nodes' && folded.nodes) fold('nodes',false)
-  section=b.dataset.section || 'ports'
+  section=b.dataset.section || (data.environment?'environment':'ports')
   if (key==='status' && folded.status) fold('status',false)
   selected.clear()
   collapsedResults.clear()

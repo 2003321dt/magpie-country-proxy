@@ -15,6 +15,7 @@ import bindings
 import catalog
 import manager
 import dns_policy
+import discovery
 import routes
 from routes import Problem
 
@@ -46,6 +47,58 @@ class ProxyTest(unittest.TestCase):
     def assign(self, s, targets, choice='node', primary='jp'):
         s.assign(dict(targets=targets, choice=choice, primary=primary, mode='auto'), self.pool, {})
         s.save()
+
+    def test_first_launch_without_provider_configuration(self):
+        root = self.root / 'new'
+        root.mkdir()
+        service = manager.Manager(root, 1)
+        self.addCleanup(service.pool.close)
+        service.enabled.set()
+        with (patch('bindings.accounts', return_value=[]), patch('catalog.psutil.process_iter', return_value=[]),
+              patch('catalog.sources', return_value=({}, 0)), patch('discovery.system_proxy', return_value=('未启用', set())),
+              patch('discovery.listeners', return_value={7890: (123, 1, 'app.exe')})):
+            state = service.call('rescan', {})
+            self.assertEqual(state['groups'], [])
+            self.assertEqual(service.call('icons', {}), {})
+            state = service.call('local-port', dict(port=7890, kind='HTTP', version=state['version']))
+            self.assertTrue(state['environment']['ports'][0]['manual'])
+            self.assertFalse((root / 'providers.json').exists())
+            self.assertFalse((root / 'settings.json').exists())
+        with patch('bindings.accounts', return_value=self.rows):
+            state = service.call('state', {})
+            group = state['groups'][0]
+            self.assertFalse(group['editable'])
+            self.assertFalse(group['rows'][0]['editable'])
+            with self.assertRaisesRegex(Problem, '无法准确匹配'):
+                service.call('apply', dict(choice='direct', targets=[group['rows'][0]['id']], version=state['version']))
+            self.assertFalse((root / 'providers.json').exists())
+
+    def test_local_port_can_be_selected_only_while_owned(self):
+        service = manager.Manager(self.root, 1)
+        self.addCleanup(service.pool.close)
+        service.enabled.set()
+        before = self.settings.read_bytes(), self.providers.read_bytes()
+        with (patch('bindings.accounts', return_value=self.rows), patch('catalog.sources', return_value=({}, 0)),
+              patch('catalog.psutil.process_iter', return_value=[]),
+              patch('catalog.live_configs', return_value={}), patch('dns_policy.compatible', return_value=[]),
+              patch('discovery.system_proxy', return_value=('未启用静态代理', set())),
+              patch('discovery.xray_inbounds', return_value=[]),
+              patch('discovery.listeners', return_value={7890: (123, 1, 'app.exe')}) as owners):
+            state = service.call('rescan', {})
+            self.assertEqual(state['environment']['ports'], [])
+            state = service.call('local-port', dict(port=7890, kind='HTTP', version=state['version']))
+            endpoint = state['environment']['ports'][0]
+            self.assertTrue(endpoint['manual'])
+            self.assertEqual(endpoint['id'], state['nodes'][0]['id'])
+            self.assertTrue(state['nodes'][0]['local'])
+            self.assertNotIn('app.exe', str(state))
+            owners.return_value = {7890: (456, 2, 'replacement.exe')}
+            state = service.call('rescan', {})
+            self.assertEqual(state['nodes'], [])
+            self.assertNotIn('id', state['environment']['ports'][0])
+            state = service.call('local-port', dict(port=7890, remove=True, version=state['version']))
+            self.assertEqual(state['environment']['ports'], [])
+            self.assertEqual(before, (self.settings.read_bytes(), self.providers.read_bytes()))
 
     def test_embedded_page_can_recognize_expired_session(self):
         with manager.ThreadingHTTPServer(('127.0.0.1', 0), manager.Page) as server:
@@ -251,6 +304,114 @@ class ProxyTest(unittest.TestCase):
 
 
 class LocalInstallTest(unittest.TestCase):
+    def test_system_proxy_is_local_enabled_and_redacted(self):
+        server = 'http=localhost:7800;https=127.0.0.1:7800;socks=127.0.0.1:7801;ftp=example.invalid:88'
+        self.assertEqual(discovery.system_ports(server), {(7800, 'HTTP'), (7801, 'SOCKS5')})
+        self.assertEqual(discovery.system_ports('http://127.0.0.1:8181'), {(8181, 'HTTP')})
+        for entry in ('user@example.invalid:80', '127.0.0.1:0', '127.0.0.1:65536', 'http://user@127.0.0.1:9111',
+                      'localhost.example.invalid:8080', 'https://localhost:8080', '192.168.1.1:1080'):
+            self.assertFalse(discovery.system_ports(entry))
+        with patch('discovery.internet_settings', return_value=(False, server, True)):
+            status, entries = discovery.system_proxy()
+            self.assertFalse(entries)
+            self.assertIn('PAC', status)
+            self.assertNotIn('7800', status)
+
+    def test_mihomo_and_windows_share_only_verified_entries(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            cfg = Path(tmp) / 'config.yaml'
+            cfg.write_text('mixed-port: 7890\nsocks-port: 7891\nport: 7892\nexternal-controller: 127.0.0.1:9090\n')
+            live = {cfg: (55, 42, {7890, 7891, 9090})}
+            with (patch('catalog.psutil.process_iter', return_value=[]),
+                  patch('discovery.internet_settings', return_value=(True, 'http=localhost:7890;socks=localhost:11001', False)),
+                  patch('discovery.listeners', return_value={7890: (55, 42, 'app.exe'), 7891: (99, 56, 'other.exe')}),
+                  patch('routes.mihomo', return_value=None), patch('routes.xray', return_value=None)):
+                report, nodes = discovery.inspect(live, [])
+                self.assertEqual([r['port'] for r in report['ports']], [7890, 7891])
+                mixed, other = report['ports']
+                self.assertTrue(mixed['system'])
+                self.assertEqual(mixed['kind'], '混合')
+                self.assertEqual(list(nodes), [mixed['id']])
+                self.assertEqual(routes.select_core(nodes[mixed['id']], 'auto'), 'local')
+                self.assertNotIn('id', other)
+                cfg.write_text('socks-port: 7891\nauthentication: [required]\n')
+                self.assertEqual(list(discovery.mihomo_inbounds(live)), [])
+
+    def test_one_process_listing_per_scan(self):
+        with (tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp,
+            patch('catalog.psutil.process_iter', return_value=[]) as processes,
+            patch('catalog.sources', return_value=({}, 0)),
+            patch('discovery.system_proxy', return_value=('未启用静态代理', set())),
+        ):
+            service = manager.Manager(Path(tmp), 1)
+            self.addCleanup(service.pool.close)
+            self.addCleanup(routes.core_dirs.cache_clear)
+            service.scan('')
+            self.assertEqual(processes.call_count, 1)
+            service.scan('')
+            self.assertEqual(processes.call_count, 2)
+
+    def test_socks_entry_requires_original_listener_before_check(self):
+        with (patch('catalog.psutil.process_iter', return_value=[]),
+              patch('discovery.system_proxy', return_value=('本机静态代理', {(7800, 'SOCKS5')})),
+              patch('discovery.xray_inbounds', return_value=[]),
+              patch('discovery.listeners', return_value={7800: (42, 123, 'client.exe')}),
+              patch('routes.mihomo', return_value=None), patch('routes.xray', return_value=True)):
+            report, nodes = discovery.inspect({}, [])
+            node = nodes[report['ports'][0]['id']]
+            self.assertEqual(routes.select_core(node, 'auto'), 'Xray')
+            with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+                pool = routes.Pool(Path(tmp), lambda: self.fail('本机入口无需物理网卡'))
+                self.addCleanup(pool.close)
+                with patch('routes.psutil.Process') as process:
+                    process.return_value.create_time.return_value = 456
+                    with self.assertRaisesRegex(Problem, '入口已变化'):
+                        pool.inspect(node, 'auto')
+
+    def test_clash_party_without_v2rayn(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root = Path(tmp).resolve()
+            app = root / 'Programs/Clash Party'
+            exe = app / 'resources/files/mihomo.exe'
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            (app / 'Clash Party.exe').touch()
+            source = root / 'clash-party/work/config.yaml'
+            source.parent.mkdir(parents=True)
+            source.write_text('proxies: [{type: socks5, name: demo, server: example.invalid, port: 8080}]')
+            with (patch.dict(os.environ, {'LOCALAPPDATA': str(root), 'APPDATA': str(root),
+                                          'ProgramFiles': str(root), 'ProgramFiles(x86)': str(root),
+                                          'MAGPIE_V2RAYN_DIR': str(root), 'MAGPIE_MIHOMO': '', 'MAGPIE_XRAY': ''}),
+                  patch.object(Path, 'home', return_value=root), patch('catalog.psutil.process_iter', return_value=[]),
+                  patch('catalog.winreg.QueryValue', side_effect=FileNotFoundError)):
+                routes.core_dirs.cache_clear()
+                self.addCleanup(routes.core_dirs.cache_clear)
+                nodes, errors = catalog.sources('')
+                self.assertEqual(errors, 0)
+                self.assertEqual([n['software'] for n in nodes.values()], ['Clash Party'])
+                self.assertEqual(routes.mihomo(), exe)
+                self.assertEqual(routes.engines(next(iter(nodes.values()))), ['Mihomo'])
+
+    def test_standard_install_without_running_client(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+            root = Path(directory).resolve()
+            app = root / 'Programs/v2rayN'
+            db = app / 'guiConfigs/guiNDB.db'
+            core = app / 'bin/xray/xray.exe'
+            for f in (db, core, app / 'v2rayN.exe'):
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.touch()
+            with (patch.dict(os.environ, {'LOCALAPPDATA': str(root), 'APPDATA': str(root),
+                                         'MAGPIE_V2RAYN_DIR': '', 'MAGPIE_XRAY': ''}),
+                  patch.object(Path, 'home', return_value=root),
+                  patch('catalog.psutil.process_iter', return_value=[]),
+                  patch('catalog.v2nodes', return_value=[]) as read):
+                routes.core_dirs.cache_clear()
+                self.addCleanup(routes.core_dirs.cache_clear)
+                catalog.sources('')
+                self.assertIn(db, [args[0][0] for args in read.call_args_list])
+                self.assertEqual(routes.xray(), core)
+
     def test_v2rayn_directory_without_running_client(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temp:
             home = Path(temp).resolve()
@@ -264,7 +425,7 @@ class LocalInstallTest(unittest.TestCase):
                 patch('catalog.v2nodes', return_value=[]) as read,
             ):
                 catalog.sources('')
-                read.assert_called_once_with(db)
+                self.assertEqual([args[0][0] for args in read.call_args_list].count(db), 1)
 
     def test_local_pause_resumes_when_cleared(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temp:

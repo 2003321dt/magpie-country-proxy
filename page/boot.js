@@ -40,7 +40,7 @@ async function connect() {
         message.textContent = '正在等待本机管理服务启动…'
       }
       if (!found) {
-        message.textContent = '未检测到服务就绪标记，请检查插件是否运行。若安装目录只读，可直接尝试打开。'
+        message.textContent = '管理服务尚未就绪。请检查 Python 环境、requirements.txt 中的依赖和管理端口。若安装目录只读，可直接尝试打开。'
         direct.onclick = () => navigate(service, bridge)
         retry.hidden = direct.hidden = false
         return

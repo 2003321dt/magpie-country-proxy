@@ -127,10 +127,11 @@ class Snapshot:
         self.rows = rows
         self.paths = [directory / 'settings.json', work / 'routes.json', directory / 'providers.json']
         self.raw = [p.read_bytes() if p.exists() else None for p in self.paths]
-        if not self.raw[2]:
-            raise Problem('请先在 Magpie 配置供应商')
         self.original = [decode(raw) if raw else copy.deepcopy(blank) for raw, blank in
-                         zip(self.raw, [{}, DEFAULT, {}])]
+                         zip(self.raw, [{}, DEFAULT, {'providers': []}])]
+        # 全新安装可先检测本机环境，内置账号仍按 editable 只读。已有专属路由时须核实原生配置。
+        if self.raw[2] == b'' or (self.raw[2] is None and self.original[1]['routes']):
+            raise Problem('请先在 Magpie 配置供应商')
         self.settings, self.state, self.config = copy.deepcopy(self.original)
         self.proxies = self.settings.get('proxies') or []
         self.providers = {p['id']: p for p in self.config['providers']}

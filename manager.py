@@ -12,16 +12,21 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import psutil
-
 ROOT = Path(__file__).resolve().parent
 REGIONAL_STATE = Path(os.environ.get('MAGPIE_PROXY_REGIONAL_DIR', ROOT.parent)) / 'running.json'
 sys.path.insert(0, str(ROOT))
-import bindings
-import catalog
-import routes
-import dns_policy
-from routes import Problem
+try:
+    import psutil
+    import bindings
+    import catalog
+    import discovery
+    import routes
+    import dns_policy
+    from routes import Problem
+except ImportError:
+    if __name__ == '__main__':
+        sys.exit(78)  # 让插件宿主在管理页无法启动时提示检查 Python 依赖。
+    raise
 
 
 BRANDS = {
@@ -83,6 +88,7 @@ class Manager:
         self.lock = threading.RLock()
         self.enabled = threading.Event()
         self.nodes = {}
+        self.environment = None
         self.errors = 0
         self.scanned = 0
         self.paused = False
@@ -101,20 +107,26 @@ class Manager:
         self.compatible = []
         self.stop = threading.Event()
 
+    @catalog.process_snapshot()
     def scan(self, path, strict=False):
         routes.core_dirs.cache_clear()
+        live = catalog.live_configs()
         try:
-            nodes, errors = catalog.sources(path)
+            nodes, errors = catalog.sources(path, live)
         except (OSError, ValueError):
             if strict or not path:
                 raise
-            nodes, errors = catalog.sources('')
+            nodes, errors = catalog.sources('', live)
             errors += 1
             self.pool.note('附加目录不可用，请检查路径')
+        manual = bindings.read_route(self.file).get('localPorts', [])
+        environment, endpoints = discovery.inspect(live, manual)
+        nodes = {**nodes, **endpoints}
         with self.lock:
+            self.environment = environment
             self.compatible = dns_policy.compatible()
             self.nodes, self.errors, self.scanned = nodes, errors, time.monotonic()
-            self.pool.note(f'已读取 {len(nodes)} 条节点记录')
+            self.pool.note(f'已读取 {len(nodes) - len(endpoints)} 条配置节点、{len(endpoints)} 个本机入口')
 
     def snapshot(self):
         rows = bindings.accounts(self.directory, self.owner)
@@ -166,7 +178,10 @@ class Manager:
             if isinstance(src, str) and src.startswith('data:image/') and len(src) <= 360000:
                 result[item['id']] = dict(src=src)
 
-        providers = bindings.decode((self.directory / 'providers.json').read_bytes())['providers']
+        try:
+            providers = bindings.decode((self.directory / 'providers.json').read_bytes())['providers']
+        except FileNotFoundError:
+            return result
         brands = BRANDS.copy()
         for p in providers:
             pid, name = p['id'], p.get('icon')
@@ -198,7 +213,8 @@ class Manager:
                 item.update(software=n.get('software', '手动'), modified=n.get('modified', 0),
                             running=n.get('running', False))
                 cfg = n.get('config') or {}
-                item['risk'] = (cfg.get('type') in ('http', 'socks5', 'vless') and not cfg.get('tls'))
+                item['endpoint'] = bool(n.get('endpoint'))
+                item['risk'] = not item['endpoint'] and cfg.get('type') in ('http', 'socks5', 'vless') and not cfg.get('tls')
                 item['local'] = bool(n['link'])
                 item['engines'] = routes.engines(n)
                 item['engine'] = next(iter(item['engines']), '')
@@ -217,7 +233,8 @@ class Manager:
                     item.update(test=True, region=int(p['url'].rsplit(':', 1)[1]))
                 saved.append(item)
             missing = [dict(id=k, port=r['port']) for k, r in s.routes.items() if k not in s.saved]
-            return dict(pluginVersion='2.2.0', dns=self.dns, compatible=self.compatible, dnsDiagnostics=True,
+            return dict(pluginVersion='2.3.0', environment=self.environment,
+                        dns=self.dns, compatible=self.compatible, dnsDiagnostics=True,
                         folded=self.navigation(), regional=self.regional(), version=s.ver, groups=groups,
                         proxies=saved, nodes=public, errors=self.errors,
                         paused=self.paused, events=list(self.pool.events), missing=missing,
@@ -225,8 +242,8 @@ class Manager:
 
     def load_routes(self):
         active = []
-        if self.file.exists():
-            cfg = bindings.read_route(self.file)
+        cfg = bindings.read_route(self.file)
+        if cfg['routes']:
             saved = bindings.decode((self.directory / 'settings.json').read_bytes()).get('proxies', [])
             addresses = {p['id']: p.get('url') for p in saved}
             for key, r in cfg['routes'].items():
@@ -342,14 +359,19 @@ class Manager:
                 raise Problem('仅检测本机地区或专属入口')
             finally:
                 self.checking.release()
-        if action not in ('apply', 'remove', 'path'):
+        if action not in ('apply', 'remove', 'path', 'local-port'):
             raise Problem('未知操作')
         with self.lock:
             s = self.snapshot()
             s.listed()
             s.validate(body.get('version'))
             try:
-                if action == 'path':
+                if action == 'local-port':
+                    if any(e['port'] == body.get('port') and not e['manual']
+                           for e in (self.environment or {}).get('ports', [])):
+                        raise Problem('此入口已自动识别，请直接选择或重新扫描')
+                    discovery.change_port(s.state, body)
+                elif action == 'path':
                     custom = body['path'].strip().strip('"')
                     if len(custom) > 512:
                         raise Problem('路径过长')
@@ -367,7 +389,10 @@ class Manager:
                         self.scan(s.state.get('path', ''))
                     s.assign(body, self.pool, self.nodes)
                 s.save()
-                self.pool.note({'apply': '已回读并确认代理绑定', 'path': '节点来源已更新', 'remove': '专属入口已移除'}[action])
+                if action == 'local-port':
+                    self.scan(s.state.get('path', ''))
+                self.pool.note({'apply': '已回读并确认代理绑定', 'path': '节点来源已更新',
+                                'local-port': '本机入口已更新', 'remove': '专属入口已移除'}[action])
             except Exception:
                 if action == 'path':
                     self.scan(bindings.read_route(self.file).get('path', ''))

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import psutil
 
-from catalog import installations, listening
+from catalog import installations, listening, registered_apps, program_roots
 
 
 class Problem(Exception):
@@ -31,7 +31,13 @@ class InvalidNode(Problem):
 
 @lru_cache(maxsize=1)
 def core_dirs():
-    return [d / 'bin' for d in installations()]
+    folders = [d / 'bin' for d in installations()]
+    for name, root in registered_apps():
+        if name != 'v2rayN':
+            folders.extend([root, root / 'resources', root / 'resources/sidecar', root / 'resources/files'])
+    for root in program_roots():
+        folders.extend([root / 'Xray', root / 'Mihomo'])
+    return [folder for folder in dict.fromkeys(folders) if folder.is_dir()]
 
 
 def core_path(var, names):
@@ -42,7 +48,10 @@ def core_path(var, names):
 
 
 def mihomo():
-    return core_path('MAGPIE_MIHOMO', ['mihomo/mihomo-windows-amd64-v1.exe', 'mihomo/mihomo.exe'])
+    return core_path('MAGPIE_MIHOMO', ['mihomo/mihomo-windows-amd64-v1.exe', 'mihomo/mihomo.exe',
+                                      'mihomo/mihomo-windows-amd64.exe', 'mihomo/mihomo-windows-arm64.exe',
+                                      'verge-mihomo.exe', 'mihomo.exe', 'mihomo-windows-amd64-v1.exe',
+                                      'mihomo-windows-amd64.exe', 'mihomo-windows-arm64.exe'])
 
 
 def child_job():
@@ -58,7 +67,7 @@ def child_job():
 
 
 def xray():
-    return core_path('MAGPIE_XRAY', ['xray/xray.exe'])
+    return core_path('MAGPIE_XRAY', ['xray/xray.exe', 'xray.exe'])
 
 
 MODES = ('auto', 'local', 'independent', 'xray', 'mihomo')
@@ -160,6 +169,14 @@ def payload(node, port, interface, servers=DEFAULT_DOH):
                                       'port': port, 'proxy': 'selected'}]}).encode()
 
 
+def loopback():
+    name = next((name for name, addrs in psutil.net_if_addrs().items()
+                 if any(a.address == '127.0.0.1' for a in addrs)), None)
+    if not name:
+        raise Problem('无回环接口')
+    return name
+
+
 class Backend:
     def __init__(self, node, interface, job, work, core, servers=DEFAULT_DOH):
         self.diagnostic = None
@@ -167,15 +184,21 @@ class Backend:
         self.used = time.monotonic()
         self.temp = None
         self.connections = 0
+        self.endpoint = node.get('endpoint')
+        self.relay = None
         if core == 'local':
-            pid, created, self.port = node['link']
+            pid, created, port = self.endpoint or node['link']
             try:
-                self.owner = psutil.Process(pid)
-                if self.owner.create_time() != created or self.port not in listening(self.owner):
+                client = psutil.Process(pid)
+                if client.create_time() != created or port not in listening(client):
                     raise Problem('本地入口已变化，请重新扫描')
-            except psutil.Error:
-                raise Problem('本地内核不可用')
+            except (psutil.Error, OSError):
+                raise Problem('本地入口不可用，请重新扫描')
+            self.owner, self.port = client, port
             return
+        if self.endpoint:
+            client = Backend(node, '', job, work, 'local')
+            interface = loopback()
         self.use_xray = core == 'Xray'
         exe = xray() if self.use_xray else mihomo()
         if not exe or not node['config']:
@@ -188,6 +211,12 @@ class Backend:
         opts = dict(cwd=self.temp.name, creationflags=subprocess.CREATE_NO_WINDOW,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
+            if self.endpoint:
+                # 转换内核只连接插件的回环入口。由插件统一复核端口归属并连接客户端，
+                # 使 HTTP 和 SOCKS5 遵循相同的客户端进程分流规则。
+                self.relay = Entry(0, threading.Lock())
+                self.relay.target = client
+                node = dict(node, config=dict(node['config'], port=self.relay.server_address[1]))
             if self.use_xray:
                 body = xray_body(node, self.port, interface, servers)
                 args = [str(exe), 'run', '-c', 'stdin:']
@@ -230,6 +259,8 @@ class Backend:
                 return False
             if self.process is None:
                 return self.port in listening(self.owner)
+            if self.relay and not (self.relay.target and self.relay.target.alive()):
+                return False
             return self.process.poll() is None
         except (OSError, psutil.Error):
             return False
@@ -238,6 +269,8 @@ class Backend:
         if self.process and self.process.poll() is None:
             self.process.kill()
             self.process.wait(5)
+        if self.relay:
+            self.relay.close()
         if self.temp:
             self.temp.cleanup()
 
@@ -400,12 +433,14 @@ class Pool:
         core = select_core(node, mode)
         if core != 'local' and not self.servers:
             raise Problem('DNS 设置异常，请在 DNS 与安全中重新应用策略')
-        return node['id'], core, node['link'] if core == 'local' else (self.network, self.servers)
+        if core == 'local':
+            return node['id'], core, node['link']
+        return node['id'], core, (node.get('endpoint') or self.network, self.servers)
 
     def get(self, node, mode):
         with self.lock:
             key = self.key(node, mode)
-            if key[1] != 'local' and not self.network:
+            if key[1] != 'local' and not node.get('endpoint') and not self.network:
                 self.network = self.interface()
                 key = self.key(node, mode)
             old = self.engines.get(key)
@@ -426,7 +461,7 @@ class Pool:
         # 批量测试用的临时内核不加入长期池，不占用保活重试次数。
         with self.lock:
             key = self.key(node, mode)
-            if key[1] != 'local' and not self.network:
+            if key[1] != 'local' and not node.get('endpoint') and not self.network:
                 self.network = self.interface()
                 key = self.key(node, mode)
             engine = self.engines.get(key)
@@ -437,7 +472,18 @@ class Pool:
         if not reuse:
             engine = Backend(node, network, self.job, self.work, key[1], servers)
         try:
-            return (latency if speed else probe)(engine.port, backend=engine)
+            if node.get('endpoint') and not engine.alive():
+                raise Problem('本地入口已变化，请重新扫描')
+            check = latency if speed else probe
+            if node.get('endpoint') and not engine.process:
+                # 直接让 curl 连接客户端可能命中不同于正式绑定的进程规则。
+                entry = Entry(0, threading.Lock())
+                try:
+                    entry.target = engine
+                    return check(entry.server_address[1], backend=engine)
+                finally:
+                    entry.close()
+            return check(engine.port, backend=engine)
         finally:
             if reuse:
                 with self.lock:
@@ -502,7 +548,7 @@ class Pool:
 
     def stale_link(self):
         with self.lock:
-            return any(entry.target and not entry.target.process and not entry.target.alive()
+            return any(entry.target and (entry.target.endpoint or not entry.target.process) and not entry.target.alive()
                        for entry in self.entries.values())
 
     def check_backups(self, routes, nodes):
@@ -538,6 +584,8 @@ class Pool:
         if not target or not target.alive():
             return msg or '出口不可用'
         label = ('独立 Xray' if target.use_xray else '独立 Mihomo') if target.process else '本地联动'
+        if target.endpoint:
+            label = '跟随客户端' + (' · ' + label if target.process else '')
         if r.get('backup'):
             try:
                 if target is self.engines.get(self.key(nodes.get(r['backup']), r['mode'])):

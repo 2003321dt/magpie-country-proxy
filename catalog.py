@@ -5,8 +5,10 @@ import os
 import re
 import sqlite3
 import struct
+import winreg
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 import psutil
@@ -98,31 +100,97 @@ def v2nodes(path):
                    TYPES.get(item['ConfigType'], '其他'), config, None)
 
 
+# 进程列表只在一次扫描内共享。转发前仍通过 PID、创建时间和监听地址复核。
+_processes = ContextVar('processes', default=None)
+
+
+@contextmanager
+def process_snapshot():
+    token = _processes.set(list(psutil.process_iter(['name'])))
+    try:
+        yield
+    finally:
+        _processes.reset(token)
+
+
+def processes():
+    current = _processes.get()
+    return current if current is not None else psutil.process_iter(['name'])
+
+
+def program_roots():
+    for key, suffix in [('LOCALAPPDATA', 'Programs'), ('ProgramFiles', ''), ('ProgramFiles(x86)', '')]:
+        base = Path(os.environ.get(key, ''))
+        if base.is_absolute() and not base.drive.startswith('\\'):
+            yield base / suffix
+
+
+def registered_apps():
+    # 只使用已知客户端的安装信息，不解析卸载命令。
+    apps = {'v2rayN': 'v2rayN.exe', 'Clash Verge': 'clash-verge.exe',
+            'Clash Party': 'clash-party.exe', 'Mihomo Party': 'mihomo-party.exe'}
+    for proc in processes():
+        exe = (proc.info['name'] or '').lower()
+        for label, names in PROGRAMS.items():
+            if label in ('v2rayN', 'Clash Party', 'Clash Verge') and exe in names:
+                try:
+                    path = Path(proc.exe())
+                    if path.is_absolute() and not path.drive.startswith('\\'):
+                        yield label, path.parent
+                except (OSError, psutil.Error):
+                    continue
+    for folder in program_roots():
+        for name, exe in apps.items():
+            for sub in dict.fromkeys((name, exe[:-4])):
+                path = folder / sub
+                if (path / exe).is_file() or (path / (name + '.exe')).is_file():
+                    yield name, path
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for name, exe in apps.items():
+            try:
+                key = r'Software\Microsoft\Windows\CurrentVersion\App Paths' + '\\' + exe
+                path = Path(winreg.QueryValue(hive, key).strip('"'))
+                if (path.is_absolute() and not path.drive.startswith('\\')
+                        and path.name.casefold() == exe.casefold() and path.is_file()):
+                    yield name, path.parent
+            except (OSError, ValueError, AttributeError):
+                continue
+
+
 def installations():
     """已存在的受信任程序位置。用户选择的 YAML 所在目录不用于查找可执行程序。"""
     configured = os.environ.get('MAGPIE_V2RAYN_DIR')
     folders = [Path(configured)] if configured and Path(configured).is_absolute() else [V2]
-    for proc in psutil.process_iter(['name']):
-        if (proc.info['name'] or '').lower() == 'v2rayn.exe':
-            try:
-                folders.append(Path(proc.exe()).parent)
-            except (OSError, psutil.Error):
-                continue
+    folders.extend(path for app, path in registered_apps() if app == 'v2rayN')
+    scoop = Path.home() / 'scoop/apps/v2rayn/current'
+    if (scoop / 'v2rayN.exe').is_file():
+        folders.append(scoop)
     return list(dict.fromkeys(folders))
 
 
 def live_configs():
     # 只复用由本机正在运行的内核从同一份未变更配置中加载的独立入口。
     out = {}
-    for p in psutil.process_iter(['name']):
+    for p in processes():
         if not re.fullmatch(r'(mihomo|clash(-meta)?|clash-verge|verge-mihomo)(-[\w.-]+)?(\.exe)?',
                             p.info['name'] or '', re.I):
             continue
         try:
             args = p.cmdline()
-            if '-f' not in args or args[args.index('-f') + 1] == '-':
+            if '-f' in args:
+                arg = args[args.index('-f') + 1]
+                if arg == '-':
+                    continue
+                file = Path(arg)
+            elif '-d' in args:
+                file = Path(args[args.index('-d') + 1]) / 'config.yaml'
+            else:
                 continue
-            file = (Path(p.cwd()) / args[args.index('-f') + 1]).resolve()
+            if not file.is_absolute():
+                file = Path(p.cwd()) / file
+            if file.drive.startswith('\\') or file.suffix.lower() not in ('.yaml', '.yml'):
+                continue
+            file = file.resolve()
             if file.stat().st_mtime > p.create_time():
                 continue
             out[file] = (p.pid, p.create_time(), listening(p))
@@ -162,14 +230,16 @@ def clashnodes(path, live):
 
 
 PROGRAMS = {'v2rayN': ('v2rayn.exe',), 'Clash': ('clash.exe', 'clash for windows.exe', 'clash-win64.exe'),
-            'Clash Verge': ('clash-verge.exe',), 'Clash Party': ('mihomo-party.exe', 'clash-party.exe'),
+            'Clash Verge': ('clash-verge.exe',),
+            'Clash Party': ('mihomo-party.exe', 'clash-party.exe', 'mihomo party.exe', 'clash party.exe'),
             'Mihomo': ('mihomo.exe',)}
 
 
+@process_snapshot()
 def app_icons():
     # 只按数据文件打开本机程序的首组图标资源，不运行程序，不加载 DLL 代码。
     files = {}
-    for proc in psutil.process_iter(['name']):
+    for proc in processes():
         name = (proc.info['name'] or '').lower()
         for label, names in PROGRAMS.items():
             if name in names and label not in files:
@@ -201,10 +271,11 @@ def app_icons():
     return icons
 
 
-def sources(custom):
+def sources(custom, live=None):
     home = Path.home()
     app = Path(os.environ.get('APPDATA', home))
-    live = live_configs()
+    if live is None:
+        live = live_configs()
     paths = {}
 
     def add(p, label):
@@ -221,9 +292,14 @@ def sources(custom):
 
     for folder in installations():
         add(folder / 'guiConfigs/guiNDB.db', 'v2rayN')
+    if os.environ.get('LOCALAPPDATA'):
+        scan(Path(os.environ['LOCALAPPDATA']) / 'v2rayN', 'v2rayN')
     for d, label in [(app / 'io.github.clash-verge-rev.clash-verge-rev', 'Clash Verge'),
                      (app / 'io.github.clash-verge-rev.clash-verge-rev/profiles', 'Clash Verge'),
+                     (app / 'io.github.zzzgydi.clash-verge', 'Clash Verge'),
+                     (app / 'clash-verge', 'Clash Verge'), (app / 'clash_win', 'Clash'),
                      (app / 'mihomo-party', 'Clash Party'), (app / 'clash-party', 'Clash Party'),
+                     (app / 'clash-party/work', 'Clash Party'), (app / 'mihomo', 'Mihomo'),
                      (app / 'mihomo-party/work', 'Clash Party'), (app / 'v2rayN', 'v2rayN'),
                      (home / '.config/clash', 'Clash'), (home / '.config/mihomo', 'Mihomo')]:
         scan(d, label)
@@ -239,7 +315,7 @@ def sources(custom):
             add(folder, 'v2rayN' if folder.suffix.lower() == '.db' else '手动')
         else:
             raise ValueError('请选择 guiNDB.db 或 YAML 文件')
-    processes = {(p.info['name'] or '').lower() for p in psutil.process_iter(['name'])}
+    running_names = {(p.info['name'] or '').lower() for p in processes()}
     result, errors = {}, 0
     for path, label in paths.items():
         source = ident(str(path).casefold())
@@ -248,7 +324,7 @@ def sources(custom):
             if not rows:
                 continue
             modified = int(path.stat().st_mtime)
-            running = path in live or bool(label != 'Mihomo' and processes.intersection(PROGRAMS.get(label, ())))
+            running = path in live or bool(label != 'Mihomo' and running_names.intersection(PROGRAMS.get(label, ())))
             for key, name, group, kind, cfg, link in rows:
                 # 订阅内标识不变时若服务器或凭据变化，也须用户重新确认。
                 ref = ident(source, key, cfg)

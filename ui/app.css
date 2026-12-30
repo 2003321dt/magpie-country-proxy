@@ -298,7 +298,15 @@ dialog select { display:block; width:100% }
 .dns small { display:block }
 .dns label:not(.resolver) { display:grid; gap:5px; margin:12px 0; font-size:12px }
 .dns :is(input[type=url],select) { width:100%; min-width:0 }
-.dns .line { flex-wrap:wrap }
+.dns .line,.environment :is(.client,.ops,.line,h3) { flex-wrap:wrap }
+.environment .indicator { display:inline-block; margin:0 8px 2px 0 }
+#detect { margin-left:auto }
+.endpoints { grid-column:1 / -1 }
+.endpoint { padding:14px 0 }
+.endpoint small { display:block }
+.endpoint .ops { gap:7px; justify-content:flex-start }
+.endpoint .badge { max-width:100% }
+#localPort { flex:1 1 85px; max-width:135px }
 .dns [role=status] { white-space:pre-line; color:var(--ink) }
 @media (max-width:1100px) {
   :root { --inset:15px }

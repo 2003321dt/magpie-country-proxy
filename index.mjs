@@ -39,7 +39,8 @@ export default async function countryProxy({ client, directory }, options = {}) 
     }
   }
   const bundledPython = join(folder, "../../python/pythonw.exe")
-  const python = process.env.MAGPIE_PROXY_PYTHON || paths.python ||
+  const venv = join(pageFolder, ".venv", "Scripts", "pythonw.exe")
+  const python = process.env.MAGPIE_PROXY_PYTHON || paths.python || (existsSync(venv) && venv) ||
     (!standalone && existsSync(bundledPython) ? bundledPython : Bun.which("pythonw.exe"))
   const managerEnv = { ...process.env, MAGPIE_PROXY_REGIONAL_DIR: folder }
   if (paths.v2rayN) managerEnv.MAGPIE_V2RAYN_DIR = paths.v2rayN
@@ -66,10 +67,17 @@ export default async function countryProxy({ client, directory }, options = {}) 
         if (!checked) delay = 2000
         return
       }
+      if (!python || !isAbsolute(python) || !existsSync(python)) {
+        await warn("找不到 Python，请检查仓库的 .venv 或 local/paths.json 中的 Python 路径。")
+        return
+      }
       if (!service || service.exitCode !== null) {
         retries = retries.filter(t => Date.now() - t < 300_000)
         if (retries.length < 3 && Number.isInteger(port) && port > 1024 && port < 65536) {
           retries.push(Date.now())
+          if (service?.exitCode === 78) {
+            await warn("Python 无法加载依赖，请在插件使用的环境中按 requirements.txt 安装 psutil、PyYAML 和 pywin32。")
+          }
           // 进程异常退出可能留下就绪标记。重启时由新的管理服务重新发布。
           await unlink(join(pageFolder, "page", "manager-ready-" + port + ".svg")).catch(() => {})
           service = Bun.spawn([python, "-I", "-B", "-X", "utf8", join(pageFolder, "manager.py"),

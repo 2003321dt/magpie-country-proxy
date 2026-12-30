@@ -12,8 +12,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-import psutil
-
 import catalog
 import routes
 from routes import DEFAULT_DOH, Problem
@@ -170,14 +168,6 @@ class NegativeCache:
         return False
 
 
-def loopback():
-    name = next((name for name, addrs in psutil.net_if_addrs().items()
-                 if any(a.address == '127.0.0.1' for a in addrs)), None)
-    if not name:
-        raise Problem('无回环接口')
-    return name
-
-
 def failure_test(core, work, job):
     """本机故意断开 DoH 的 TLS 握手，确认独立内核报告解析失败且未连接模拟上游。"""
     with socket.socket() as resolver, socket.socket() as upstream:
@@ -186,7 +176,7 @@ def failure_test(core, work, job):
             listener.listen()
         url = f'https://127.0.0.1:{resolver.getsockname()[1]}/dns-query'
         cfg = dict(type='socks5', server='node-check.invalid', port=upstream.getsockname()[1])
-        engine = routes.Backend({'config': cfg}, loopback(), job, work, core, (url,))
+        engine = routes.Backend({'config': cfg}, routes.loopback(), job, work, core, (url,))
         try:
             with socket.create_connection(('127.0.0.1', engine.port), timeout=3) as client:
                 client.sendall(b'CONNECT proxy-check.invalid:443 HTTP/1.1\r\nHost: proxy-check.invalid:443\r\n\r\n')
@@ -217,7 +207,7 @@ def remote_domain(core, work, job, servers):
         listener.listen(1)
         listener.settimeout(4)
         cfg = dict(type='socks5', server='127.0.0.1', port=listener.getsockname()[1])
-        engine = routes.Backend({'config': cfg}, loopback(), job, work, core, servers)
+        engine = routes.Backend({'config': cfg}, routes.loopback(), job, work, core, servers)
         try:
             with socket.create_connection(('127.0.0.1', engine.port), timeout=3) as client:
                 client.sendall(b'CONNECT ' + target + b':443 HTTP/1.1\r\nHost: ' + target + b':443\r\n\r\n')
