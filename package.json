@@ -1,0 +1,24 @@
+{
+  "name": "magpie-country-proxy",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./index.mjs",
+  "description": "读取本地 v2rayN 和 Clash 节点，为 Magpie 供应商与账号分配代理。",
+  "magpie": {
+    "name": "代理管理器",
+    "summary": {
+      "zh": "账号分流、节点检测和原生代理联动，保留原有地区入口。",
+      "en": "Assign local proxy nodes to providers and accounts and keep Magpie's saved proxies in sync."
+    },
+    "permissions": ["providers:list"],
+    "page": {
+      "title": "代理管理器",
+      "titles": { "zh": "代理管理器", "en": "Proxy Manager" },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": { "port": 17389, "option": "port" }
+    },
+    "options": { "port": 17389 }
+  }
+}

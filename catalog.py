@@ -1,0 +1,212 @@
+"""只读本机代理配置。运行参数留在服务端，页面只接收名称与能力。"""
+import hashlib
+import json
+import os
+import re
+import sqlite3
+from collections import Counter
+from contextlib import closing
+from pathlib import Path
+
+import psutil
+import yaml
+
+BASE = Path(__file__).resolve().parents[1]
+V2 = BASE.parent / 'v2rayN-windows-64-desktop/v2rayN-windows-64'
+TYPES = {1: 'VMess', 2: '自定义', 3: 'SS', 4: 'SOCKS5', 5: 'VLESS', 6: 'Trojan',
+         7: 'Hysteria2', 8: 'TUIC', 9: 'WireGuard', 10: 'HTTP', 11: 'AnyTLS'}
+ALLOWED = {'vless', 'vmess', 'trojan', 'ss', 'socks5', 'http', 'hysteria2', 'tuic', 'anytls'}
+
+
+def ident(*parts):
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:24]
+
+
+def title(s):
+    s = re.sub(r'\S*://\S+|\S{32,}|[\w.+-]+@[\w.-]+', '•••', str(s or ''))
+    return ' '.join(s.split())[:90] or '未命名'
+
+
+def convert(r):
+    """仅将已适配的协议转换成 Mihomo outbound，不降低证书校验要求。"""
+    kind, net, tls = r['ConfigType'], r['Network'] or 'raw', r['StreamSecurity'] or ''
+    opt = json.loads(r['ProtoExtra'] or '{}')
+    tr = json.loads(r['TransportExtra'] or '{}')
+    if (str(r['AllowInsecure']).lower() in ('1', 'true') or r['PreSocksPort']
+            or r.get('Finalmask') or r.get('Cert') or r.get('CertSha') or r.get('EchConfigList')
+            or r.get('Mldsa65Verify') or r.get('VerifyPeerCertByName') or r.get('chained')):
+        return
+    p = dict(server=r['Address'], port=int(r['Port']))
+    if not p['server'] or not 0 < p['port'] < 65536:
+        return
+    if kind in (4, 10) and not tls and net in ('raw', 'tcp'):
+        p.update(type='socks5' if kind == 4 else 'http')
+        if r['Username']:
+            p.update(username=r['Username'], password=r['Password'] or '')
+        return p
+    if kind == 7 and not opt.get('Ports') and not opt.get('GeckoMinPacketSize'):
+        p.update(type='hysteria2', password=r['Password'], sni=r['Sni'] or '')
+        if opt.get('SalamanderPass'):
+            p.update(obfs='salamander', **{'obfs-password': opt['SalamanderPass']})
+        return p
+    if kind not in (5, 6) or net not in ('raw', 'tcp', 'ws', 'grpc') or tls not in ('', 'tls', 'reality'):
+        return
+    if kind == 5:
+        if opt.get('VlessEncryption') not in ('', 'none', None):
+            return
+        p.update(type='vless', uuid=r['Password'], tls=bool(tls), servername=r['Sni'] or '')
+        if opt.get('Flow'):
+            p['flow'] = opt['Flow']
+    elif tls == 'tls':
+        p.update(type='trojan', password=r['Password'], sni=r['Sni'] or '')
+    else:
+        return
+    if tls == 'reality':
+        p['reality-opts'] = {'public-key': r['PublicKey'], 'short-id': r['ShortId'] or ''}
+    if r['Fingerprint']:
+        p['client-fingerprint'] = r['Fingerprint']
+    if r['Alpn']:
+        p['alpn'] = [x.strip() for x in r['Alpn'].split(',') if x.strip()]
+    if net == 'ws':
+        p['network'] = 'ws'
+        p['ws-opts'] = {'path': tr.get('Path') or '/', 'headers': {'Host': tr.get('Host') or r['Address']}}
+    elif net == 'grpc':
+        p['network'] = 'grpc'
+        p['grpc-opts'] = {'grpc-service-name': tr.get('GrpcServiceName') or tr.get('Path') or ''}
+    elif tr.get('RawHeaderType') not in ('none', '', None):
+        return
+    return p
+
+
+def v2nodes(path):
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA query_only=ON')
+        subs = {s['Id']: dict(s) for s in db.execute('SELECT * FROM SubItem')}
+        for row in db.execute('SELECT * FROM ProfileItem WHERE ConfigType < 100'):
+            item = dict(row)
+            sub = subs.get(item['Subid'], {})
+            item['chained'] = any(sub.get(k) for k in ('PrevProfile', 'NextProfile', 'PreSocksPort'))
+            try:
+                config = convert(item)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                config = None
+            yield (item['IndexId'], title(item['Remarks']), title(sub.get('Remarks') or '本地'),
+                   TYPES.get(item['ConfigType'], '其他'), config, None)
+
+
+def installations():
+    """已存在的受信任程序位置。用户选择的 YAML 所在目录不用于查找可执行程序。"""
+    folders = [V2]
+    for proc in psutil.process_iter(['name']):
+        if (proc.info['name'] or '').lower() == 'v2rayn.exe':
+            try:
+                folders.append(Path(proc.exe()).parent)
+            except (OSError, psutil.Error):
+                continue
+    return list(dict.fromkeys(folders))
+
+
+def live_configs():
+    # 只复用由本机正在运行的内核从同一份未变更配置中加载的独立入口。
+    out = {}
+    for p in psutil.process_iter(['name']):
+        if not re.fullmatch(r'(mihomo|clash(-meta)?|clash-verge|verge-mihomo)(-[\w.-]+)?(\.exe)?',
+                            p.info['name'] or '', re.I):
+            continue
+        try:
+            args = p.cmdline()
+            if '-f' not in args or args[args.index('-f') + 1] == '-':
+                continue
+            file = (Path(p.cwd()) / args[args.index('-f') + 1]).resolve()
+            if file.stat().st_mtime > p.create_time():
+                continue
+            out[file] = (p.pid, p.create_time(), listening(p))
+        except (psutil.Error, OSError, IndexError, ValueError):
+            continue
+    return out
+
+
+def listening(p):
+    connections = p.net_connections if hasattr(p, 'net_connections') else p.connections
+    return {c.laddr.port for c in connections('tcp') if c.status == 'LISTEN' and c.laddr.ip == '127.0.0.1'}
+
+
+def clashnodes(path, live):
+    if path.stat().st_size > 16_000_000:
+        raise ValueError()
+    doc = yaml.safe_load(path.read_text('utf-8-sig')) or {}
+    items = [x for x in doc.get('proxies') or [] if isinstance(x, dict) and isinstance(x.get('name'), str)]
+    counts = Counter(x['name'] for x in items)
+    links = {}
+    if live:
+        for l in doc.get('listeners') or []:
+            if (isinstance(l, dict) and l.get('listen') == '127.0.0.1'
+                    and l.get('port') in live[2] and l.get('type') in ('mixed', 'http')
+                    and not any(l.get(k) for k in ('users', 'rule', 'certificate', 'tls', 'auth'))
+                    and not doc.get('authentication')):
+                links[l.get('proxy')] = (live[0], live[1], l['port'])
+    for i, node in enumerate(items):
+        name = node['name']
+        kind = str(node.get('type') or 'unknown').lower()
+        unique = counts[name] == 1 and name.upper() not in ('DIRECT', 'REJECT', 'GLOBAL', 'PASS')
+        usable = (unique and kind in ALLOWED and node.get('server') and node.get('port')
+                  and not any(node.get(k) for k in ('dialer-proxy', 'skip-cert-verify', 'client-key',
+                                                     'client-cert', 'interface-name', 'routing-mark')))
+        yield (name if unique else [name, i], title(name), '本地配置', title(kind).upper(),
+               node if usable else None, links.get(name) if unique else None)
+
+
+def sources(custom):
+    home = Path.home()
+    app = Path(os.environ.get('APPDATA', home))
+    live = live_configs()
+    paths = {}
+
+    def add(p, label):
+        if p.is_file() and p.suffix.lower() in ('.db', '.yaml', '.yml'):
+            paths.setdefault(p.resolve(), label)
+
+    def scan(folder, label):
+        add(folder / 'guiConfigs/guiNDB.db', 'v2rayN')
+        add(folder / 'guiNDB.db', 'v2rayN')
+        for d in [folder, folder / 'profiles']:
+            for pat in ['*.yml', '*.yaml']:
+                for p in d.glob(pat):
+                    add(p, label)
+
+    for folder in installations():
+        add(folder / 'guiConfigs/guiNDB.db', 'v2rayN')
+    for p in live:
+        add(p, '运行中的 Mihomo')
+    for d, label in [(app / 'io.github.clash-verge-rev.clash-verge-rev', 'Clash Verge'),
+                     (app / 'io.github.clash-verge-rev.clash-verge-rev/profiles', 'Clash Verge'),
+                     (app / 'mihomo-party', 'Clash Party'), (app / 'clash-party', 'Clash Party'),
+                     (app / 'mihomo-party/work', 'Clash Party'), (app / 'v2rayN', 'v2rayN'),
+                     (home / '.config/clash', 'Clash'), (home / '.config/mihomo', 'Mihomo')]:
+        scan(d, label)
+    if custom:
+        folder = Path(custom)
+        if not folder.is_absolute() or str(folder).startswith('\\\\') or not folder.exists():
+            raise ValueError('请填写本机已有的绝对路径')
+        if folder.is_dir():
+            scan(folder, '手动')
+        elif folder.name.lower() == 'guindb.db' or folder.suffix.lower() in ('.yaml', '.yml'):
+            add(folder, '手动')
+        else:
+            raise ValueError('请选择 guiNDB.db 或 YAML 文件')
+    result, errors = {}, 0
+    for path, label in paths.items():
+        source = ident(str(path).casefold())
+        try:
+            rows = list(v2nodes(path) if path.name.lower() == 'guindb.db' else clashnodes(path, live.get(path)))
+            if not rows:
+                continue
+            for key, name, group, kind, cfg, link in rows:
+                # 订阅内标识不变时若服务器或凭据变化，也须用户重新确认。
+                ref = ident(source, key, cfg)
+                result[ref] = dict(id=ref, source=source, client=label + ' · ' + title(path.stem),
+                                   group=group, name=name, kind=kind, config=cfg, link=link)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error, yaml.YAMLError, RecursionError):
+            errors += 1
+    return result, errors

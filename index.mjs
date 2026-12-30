@@ -1,0 +1,110 @@
+import { readFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const folder = fileURLToPath(new URL("../", import.meta.url))
+const pageFolder = fileURLToPath(new URL("./", import.meta.url))
+const legacy = existsSync(join(folder, "ports.py"))
+const bundledPython = join(folder, "../../python/pythonw.exe")
+const python = process.env.MAGPIE_PROXY_PYTHON || (existsSync(bundledPython) ? bundledPython : Bun.which("pythonw.exe"))
+const interval = 15_000
+
+async function readJSON(path) {
+  try {
+    return JSON.parse(await readFile(path, "utf8"))
+  } catch (error) {
+    if (error.code === "ENOENT") return {}
+    throw error
+  }
+}
+
+function alive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    return process.kill(pid, 0)
+  } catch (error) {
+    if (error.code === "ESRCH") return false
+    throw error
+  }
+}
+
+export default async function countryProxy({ client, directory }, options = {}) {
+  const port = Number(options?.port ?? 17389)
+  let service
+  let retries = []
+  let checked = false
+  let warned = false
+  let verifiedAt = 0
+  let unavailableSince = 0
+
+  async function warn(message) {
+    if (warned) return
+    warned = true
+    await client.tui.showToast({ body: { title: "代理管理器", message, variant: "warning" } })
+  }
+
+  async function tick() {
+    let delay = interval
+    try {
+      // CLI 也可能临时加载插件。只让当前网关的插件宿主维护代理。
+      const gateway = await readJSON(join(directory, "gateway.json"))
+      if (gateway.pid !== process.ppid) {
+        if (!checked) delay = 2000
+        return
+      }
+      if (!service || service.exitCode !== null) {
+        retries = retries.filter(t => Date.now() - t < 300_000)
+        if (retries.length < 3 && Number.isInteger(port) && port > 1024 && port < 65536) {
+          retries.push(Date.now())
+          service = Bun.spawn([python, "-I", "-B", "-X", "utf8", join(pageFolder, "manager.py"),
+            directory, String(gateway.pid), String(process.pid), String(port)], {
+            cwd: pageFolder, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true,
+          })
+          delay = 3000
+        } else {
+          await warn("管理服务未启动，请检查 Python 依赖和本机端口。")
+        }
+      }
+      if (!legacy) return
+      const state = await readJSON(join(folder, "running.json"))
+      if (checked && state.stopped_at) {
+        warned = false
+        unavailableSince = 0
+        return
+      }
+      if (checked && state.blocked?.length) {
+        await warn("已达到恢复上限，请查看 recovery.log，排除故障后双击「启动代理.cmd」。")
+        return
+      }
+      // 正常轮询只读状态、检查 PID。首次加载和监控丢失时由 Python 核实身份并加锁。
+      // 每 5 分钟复核一次进程创建时间，避免 Windows 复用旧 PID 后漏检。
+      if (!checked || !alive(state.watch?.pid) || Date.now() - verifiedAt >= 300_000) {
+        const child = Bun.spawn([python, "-I", "-B", "-X", "utf8", join(folder, "ports.py"),
+          "maintain", String(gateway.pid)], {
+          cwd: folder, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true,
+        })
+        if (await child.exited !== 0) throw new Error("maintain")
+        verifiedAt = Date.now()
+        checked = true
+        delay = 3000
+      }
+      if (alive(state.pid) && alive(state.watch?.pid)) {
+        warned = false
+        unavailableSince = 0
+      } else {
+        unavailableSince ||= Date.now()
+        if (Date.now() - unavailableSince > 45_000) {
+          await warn("代理尚未就绪，请检查物理网络和 recovery.log。")
+        }
+      }
+    } catch {
+      await warn("无法检查本地代理，请检查插件目录、Python 和 recovery.log。")
+    } finally {
+      setTimeout(tick, delay).unref()
+    }
+  }
+
+  void tick()
+  return {}
+}

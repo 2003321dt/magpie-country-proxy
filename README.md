@@ -1,0 +1,45 @@
+# Magpie 代理管理器
+
+在 Windows 上为 Magpie 的供应商或单个账号分配代理。插件从本机 v2rayN、Clash 或 Mihomo 配置中读取节点，支持批量分配、出口检测和主备切换。换节点时，已有的独享入口会尽量保留原端口。
+
+## 在 Windows 上加载
+
+本版已在 Magpie 0.1.8045 和 64 位 Python 3.11.8 下验证。需要系统 `curl.exe`。独立代理模式还需要支持所选节点的 Xray 或 Mihomo，以及可用的物理 IPv4 网卡。
+
+1. 将仓库放在可信目录。插件会检查上级目录，发现 `ports.py` 时会执行它来维护旧版地区入口。独立使用无需这个脚本，仓库也不包含旧版 14 个地区入口。
+2. 在仓库根目录打开 PowerShell，创建虚拟环境并安装 [Python 依赖](requirements.txt)。以下命令只为当前终端及其子进程指定 Python。
+
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   $env:MAGPIE_PROXY_PYTHON = (Resolve-Path .\.venv\Scripts\pythonw.exe).Path
+   ```
+
+3. 插件可从运行中的 v2rayN 查找内核。使用其他安装位置时，在启动 Magpie 前将 `MAGPIE_XRAY` 或 `MAGPIE_MIHOMO` 设为可信内核的可执行文件绝对路径。
+4. 在同一终端运行 `magpie plugin add "$($PWD.Path)"` 添加本地插件。确认 Magpie 网关从设置好环境变量的环境启动。以后从桌面启动时，也要让启动器能找到同一个 Python 环境。插件以 Python 隔离模式运行，无法读取仅安装在用户站点的包。
+
+## 分配代理
+
+1. 打开 Magpie 侧栏的「代理管理器」。网关运行时，也可访问 [本机管理页](http://127.0.0.1:17389/)。如果修改过插件的 `port` 选项，请使用实际端口。
+2. 在「本地节点」查看来源。需要时到「高级设置」添加本机目录、`guiNDB.db` 或包含 `proxies` 列表的 YAML。订阅由原客户端更新，更新后可点「重新扫描」。
+3. 关闭同一供应商的原生编辑窗口，防止旧内容覆盖新绑定。点击账号旁的「配置」，选择「指定本地节点」，搜索节点并点击「检测首选」。确认出口后再点击「保存并同步」。无法唯一匹配的账号只读。
+4. 可在「高级选项」选择内核或备用节点。请分别核实主备地区。切换只影响新连接，已经建立的连接可能继续使用原出口。
+
+自动模式优先复用能确认归属的 Mihomo 单节点回环监听，其余情况使用独立内核。检测会通过所选代理访问 Cloudflare Trace 或 Google `generate_204`。配置备用节点后会定期探测主备连通性。显示「已连通，地区未知」时无法确认出口地区。
+
+## 配置与停用
+
+- 本机管理端口适用于可信的单用户环境，请勿转发到外网。插件通过 Magpie 的 `providers:list` 权限读取供应商图标。
+- 确认保存后，插件会按需更新 Magpie 配置目录下的 `settings.json`、`providers.json` 和 `country-proxy/routes.json`。专属入口使用 `127.0.0.1` 的 12001 至 13000 端口。下次写入会替换 Windows DPAPI 加密的备份 `country-proxy/previous.dpapi`。
+- 请勿提交或分享账号配置、节点数据库、订阅、日志或备份。停用插件前，先将使用专属入口的账号和供应商改回继承或其他可用代理，再移除未引用的入口。
+
+## 本地验证
+
+在仓库根目录运行以下命令。单元测试使用临时目录和模拟账号。JavaScript 语法检查需要 Node.js。
+
+```powershell
+.\.venv\Scripts\python.exe -B -X utf8 -m unittest -v test_manager
+node --check index.mjs
+node --check page/boot.js
+node --check ui/app.js
+```
