@@ -28,7 +28,7 @@ DIGESTS = {
     'pywin32-311-cp311-cp311-win_amd64.whl': '3ce80b34b22b17ccbd937a6e78e7225d80c52f5ab9940fe0506a1a16f3dab503',
 }
 FILES = (
-    'README.md', 'requirements.txt', 'index.mjs', 'bindings.py', 'catalog.py', 'discovery.py',
+    'LICENSE', 'README.md', 'requirements.txt', 'index.mjs', 'bindings.py', 'catalog.py', 'discovery.py',
     'dns_policy.py', 'manager.py', 'routes.py', 'page/boot.js', 'page/icon.svg', 'page/index.html',
     'ui/app.css', 'ui/app.js', 'ui/index.html', 'ui/brands/LICENSE',
     'docs/images/accounts.png', 'docs/images/routing.png', 'docs/images/nodes.png', 'docs/images/environment.png',

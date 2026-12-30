@@ -2,6 +2,7 @@
   "name": "magpie-country-proxy",
   "version": "2.5.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "main": "./index.mjs",
   "description": "读取本地 v2rayN 和 Clash 节点，为 Magpie 供应商与账号分配代理。",

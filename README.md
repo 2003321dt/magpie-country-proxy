@@ -2,7 +2,7 @@
 
 在 Windows 上为 Magpie 的供应商或单个账号分配代理。插件可以从本机 v2rayN、Clash 或 Mihomo 配置中读取节点，也可以跟随客户端当前的代理入口。支持批量分配、快速测速、出口检测和主备切换。换节点时，已有的独享入口会尽量保留原端口。
 
-[下载 Windows x64 免安装版](https://github.com/2003321dt/magpie-country-proxy/releases/latest) · [从源码加载](#在-windows-上从源码加载) · [分配代理](#分配代理)
+[下载 Windows x64 免安装版](https://github.com/2003321dt/magpie-country-proxy/releases/latest) · [从源码加载](#在-windows-上从源码加载) · [分配代理](#分配代理) · [MIT 许可证](LICENSE)
 
 ## 界面预览
 
@@ -172,3 +172,7 @@ python -B -X utf8 verify_portable.py
 发行包使用上游原版 Windows x64 可执行文件 [Xray v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22)（MPL-2.0）和 [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)（GPL-3.0）。许可文本位于 `runtime/licenses/`，对应版本的上游源码压缩包位于 `runtime/sources/`。
 
 GitHub Release 发布时，工作流核对标签 `v<package.json 版本>`，在 Windows x64 上构建并验证，通过后将压缩包和 SHA-256 文件附到该 Release。
+
+## 许可
+
+本项目的原创代码和文档采用 [MIT 许可证](LICENSE)。[供应商品牌图标](ui/brands/LICENSE)和免安装包内的第三方组件各自保留原有许可及版权声明。
