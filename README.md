@@ -2,7 +2,19 @@
 
 在 Windows 上为 Magpie 的供应商或单个账号分配代理。插件可以从本机 v2rayN、Clash 或 Mihomo 配置中读取节点，也可以跟随客户端当前的代理入口。支持批量分配、快速测速、出口检测和主备切换。换节点时，已有的独享入口会尽量保留原端口。
 
-## 在 Windows 上加载
+## Windows x64 免安装版
+
+1. 下载对应版本的 `magpie-country-proxy-v版本号-windows-x64.zip` 及同名 `.sha256` 文件。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对压缩包。GitHub 自动生成的源码压缩包不含运行环境。
+2. 完整解压到可信、可长期保留的目录。在 Magpie 中添加包含 `package.json`、`index.mjs` 和 `runtime` 的 `magpie-country-proxy` 目录。也可以在该目录打开 PowerShell，运行 `magpie plugin add "$($PWD.Path)"`。Magpie 会提示检查 Python 的 `.exe`、`.dll` 和 `.pyd` 文件。请先核实来源、校验值和提示清单，确认可信后再允许加载。命令行若提示未安装，确认后运行 `magpie plugin add --yes "$($PWD.Path)"`。
+3. 打开「代理管理器 → 高级设置 → 本地代理环境」，确认显示「内置 Python」和「依赖已加载」。点击已识别的本机入口旁的「检测出口」。首次使用时若没有供应商，会直接进入环境页。
+
+发行包内置 Python 3.11.9 x64、psutil、PyYAML 和所需的 pywin32 模块，无需安装 Python 或 pip。免安装版只使用 `runtime` 下的解释器，忽略系统 Python 和本机 Python 路径设置。运行环境随发行包一起更新。若文件缺失，请重新完整解压。
+
+使用已有客户端的 HTTP 或混合入口可以直接跟随客户端出口。独立运行配置节点需要另备兼容的 Xray 或 Mihomo 和物理 IPv4 网卡，纯 SOCKS5 入口也需要转换内核。测速和出口检测使用 Windows 的 `curl.exe`。
+
+升级前请保留旧目录和本机配置，选择可短暂中断代理的时间切换到新目录。避免同时启用两个副本，默认管理端口为 `17389`。
+
+## 在 Windows 上从源码加载
 
 本版已在 Magpie 0.1.8045 和 64 位 Python 3.11.8 下验证。测速和出口检测需要系统 `curl.exe`。独立运行配置节点需要兼容的 Xray 或 Mihomo 和可用的物理 IPv4 网卡。
 
@@ -56,7 +68,8 @@ Magpie 0.1.8045 按本次运行和插件注册路径生成页面地址。迁移�
 
 插件启动时读取本机配置，此后约每 3 分钟复查。客户端启动、切换端口或更新订阅后可点「重新检测」。检测过程只读取配置和本机监听状态，不试连未知端口，不更改 Windows 代理、DNS 或账号绑定。
 
-- **客户端和节点**。从运行中的客户端、常用安装目录、Windows App Paths 和用户配置目录查找 v2rayN、Clash、Clash Verge、Clash Party、Mihomo 等来源。部分便携版需要先启动，或在「节点来源」补充配置路径。客户端退出后仍可能读到配置节点。
+- **客户端和节点**。从运行中的客户端、常用安装目录、Windows App Paths 和用户配置目录查找 v2rayN、Clash、FlClash、Clash Verge、Clash Party、Mihomo 等来源。部分便携版需要先启动，或在「节点来源」补充配置路径。客户端退出后仍可能读到配置节点。
+- **FlClash**。优先读取 `%APPDATA%\com.follow\clash\profiles` 中的 YAML 订阅，没有订阅文件时再读取 `config.yaml`。本机入口按运行配置声明的协议和 FlClashCore 的实际监听核对。FlClashCore 仅用于客户端联动，固定某个配置节点仍需兼容的独立内核。
 - **运行环境**。显示管理服务使用的 Python 版本、依赖加载状态、系统 curl 及两个内核的查找结果。插件从 v2rayN 的 `bin`、Clash Verge 和 Party 的安装目录及其常见资源子目录、标准程序目录中的 Xray 和 Mihomo 文件夹查找内核。请只使用可信安装。自定义位置可在启动 Magpie 前通过 `MAGPIE_XRAY` 或 `MAGPIE_MIHOMO` 指定可信的可执行文件绝对路径。
 - **本机入口**。读取 Windows 当前用户已启用的静态代理，以及运行中的 Xray 和 Mihomo 所加载的可识别配置。只接受可核对归属的 `127.0.0.1` TCP 监听。PAC 只显示配置状态，不下载或执行。远程地址、全网卡监听和插件保留端口（11001–11014、12001–13000）不作为本机入口。
 - **手动添加**。输入可信、免认证的本机端口并选择协议。HTTP 和混合端口可直接联动，混合端口选 HTTP。纯 SOCKS5 需要 Xray 或 Mihomo 转换。记录保存在 `country-proxy/routes.json`，包含端口、协议和程序路径等信息生成的标识。程序路径变更时要重新确认。移除记录前先解除相关首选及备用引用。
@@ -107,3 +120,16 @@ node --check index.mjs
 node --check page/boot.js
 node --check ui/app.js
 ```
+
+## 构建免安装版
+
+在 Windows x64 的 Git 工作区使用 Python 3.11 或更高版本运行以下命令。构建和验包脚本只使用标准库。
+
+```powershell
+python -B -X utf8 build_portable.py
+python -B -X utf8 verify_portable.py
+```
+
+构建脚本从 Python 官网和 PyPI 下载固定版本，核对 SHA-256 后缓存到 `build/downloads`。升级依赖时应同步核对版本、下载文件、许可和摘要。脚本按文件清单打包，排除本机配置、订阅、账号、运行数据和代理内核。压缩包和校验文件位于 `dist/`。验包脚本会在临时目录解压，使用包内解释器和依赖运行回归测试。
+
+GitHub Release 发布时，工作流核对标签 `v<package.json 版本>`，在 Windows x64 上构建并验证，通过后将压缩包和 SHA-256 文件附到该 Release。

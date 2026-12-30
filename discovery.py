@@ -3,6 +3,7 @@ import json
 import os
 import platform
 import re
+import sys
 import winreg
 from pathlib import Path
 
@@ -79,19 +80,25 @@ def xray_inbounds():
             continue
 
 
+def declared_ports(path):
+    try:
+        if path.stat().st_size > 16_000_000:
+            return
+        config = yaml.safe_load(path.read_text('utf-8-sig'))
+        if not isinstance(config, dict) or config.get('authentication'):
+            return
+        for key, kind in [('mixed-port', '混合'), ('port', 'HTTP'), ('socks-port', 'SOCKS5')]:
+            if valid_port(config.get(key)):
+                yield config[key], kind
+    except (OSError, ValueError, TypeError, yaml.YAMLError, RecursionError):
+        return
+
+
 def mihomo_inbounds(live):
     for path, (pid, _, ports) in live.items():
-        try:
-            if path.stat().st_size > 16_000_000:
-                continue
-            config = yaml.safe_load(path.read_text('utf-8-sig'))
-            if not isinstance(config, dict) or config.get('authentication'):
-                continue
-            for key, kind in [('mixed-port', '混合'), ('port', 'HTTP'), ('socks-port', 'SOCKS5')]:
-                if config.get(key) in ports:
-                    yield config[key], kind, 'Mihomo', pid
-        except (OSError, ValueError, TypeError, yaml.YAMLError, RecursionError):
-            continue
+        for port, kind in declared_ports(path):
+            if port in ports:
+                yield port, kind, 'Mihomo', pid
 
 
 def valid_port(port):
@@ -168,6 +175,11 @@ def inspect(live, manual):
     for port, kind, name, pid in (*xray_inbounds(), *mihomo_inbounds(live)):
         if valid_port(port):
             candidates[port] = (kind, name, pid)
+    # FlClash 会在内核启动后写入配置。只认运行配置声明且由该内核占用的入口。
+    flclash = {p.pid for p in catalog.processes() if (p.info['name'] or '').lower() == 'flclashcore.exe'}
+    if flclash and os.environ.get('APPDATA'):
+        for port, kind in declared_ports(Path(os.environ['APPDATA']) / 'com.follow/clash/config.yaml'):
+            candidates.setdefault(port, (kind, 'FlClash', None))
     for port, kind in sorted(declared):
         if valid_port(port):
             candidates.setdefault(port, (kind, 'Windows', None))
@@ -184,13 +196,20 @@ def inspect(live, manual):
     found, entries = {}, []
     for port, (kind, name, expected) in sorted(candidates.items()):
         owner = owners.get(port)
+        if name == 'FlClash' and (not owner or owner[0] not in flclash or Path(owner[2]).name != 'flclashcore.exe'):
+            fallback = next((k for p, k in sorted(declared) if p == port), None)
+            if not fallback:
+                continue
+            kind, name = fallback, 'Windows'
         record = dict(port=port, kind=kind, source=name, system=any(p == port for p, _ in declared),
                       manual=port in extra, state='未确认监听')
         entries.append(record)
         if not owner or (expected and expected != owner[0]):
             continue
         pid, created, exe = owner
-        ref = catalog.ident('loopback', exe, port, kind)
+        # 此前 Windows 已识别为 HTTP 的 FlClash 端口沿用原绑定。
+        identity = 'HTTP' if name == 'FlClash' and kind == '混合' else kind
+        ref = catalog.ident('loopback', exe, port, identity)
         if name == '手动' and extra[port].get('id') != ref:
             record['state'] = '程序已变更，请重新添加'
             continue
@@ -202,6 +221,7 @@ def inspect(live, manual):
                           source=catalog.ident('loopback'), client='本机入口', group='跟随客户端出口',
                           running=True, modified=0, config=cfg, link=None if cfg else link, endpoint=link)
     report = dict(system=system, ports=entries, apps=client_status(live), python=platform.python_version(),
+                  bundled=Path(sys.executable).parent == Path(__file__).resolve().parent / 'runtime',
                   curl=(Path(os.environ['SystemRoot']) / 'System32/curl.exe').is_file(),
                   xray=bool(routes.xray()), mihomo=bool(routes.mihomo()))
     return report, found

@@ -337,6 +337,43 @@ class LocalInstallTest(unittest.TestCase):
                 cfg.write_text('socks-port: 7891\nauthentication: [required]\n')
                 self.assertEqual(list(discovery.mihomo_inbounds(live)), [])
 
+    def test_flclash_profile_and_verified_mixed_port(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root = Path(tmp).resolve()
+            folder = root / 'com.follow/clash'
+            (folder / 'profiles').mkdir(parents=True)
+            nodes = 'proxies: [{name: sample, type: http, server: example.invalid, port: 443}]\n'
+            profile = folder / 'profiles/one.yaml'
+            profile.write_text('port: 7891\n' + nodes)
+            active = folder / 'config.yaml'
+            active.write_text('mixed-port: 7890\nexternal-controller: 127.0.0.1:23453\n' + nodes)
+            exe = str(root / 'flclashcore.exe').casefold()
+            proc = Mock(pid=71, info={'name': 'FlClashCore.exe'})
+            with (patch.dict(os.environ, {'APPDATA': str(root), 'LOCALAPPDATA': str(root)}),
+                  patch('catalog.Path.home', return_value=root), patch('catalog.installations', return_value=[]),
+                  patch('catalog.processes', return_value=[proc]), patch('catalog.registered_apps', return_value=[]),
+                  patch('discovery.system_proxy', return_value=('本机静态代理', {(7890, 'HTTP')})),
+                  patch('discovery.listeners', return_value={7890: (71, 123, exe), 23453: (71, 123, exe)}),
+                  patch('routes.mihomo', return_value=None), patch('routes.xray', return_value=None)):
+                rows, errors = catalog.sources('', {})
+                self.assertEqual(errors, 0)
+                self.assertEqual([(n['software'], n['running']) for n in rows.values()], [('FlClash', True)])
+                self.assertEqual(next(iter(rows.values()))['source'], catalog.ident(str(profile).casefold()))
+                report, entries = discovery.inspect({}, [])
+                self.assertTrue(report['apps']['FlClash'])
+                self.assertEqual([(p['port'], p['source'], p['kind'], p['system']) for p in report['ports']],
+                                 [(7890, 'FlClash', '混合', True)])
+                original = catalog.ident('loopback', exe, 7890, 'HTTP')
+                self.assertEqual(routes.select_core(entries[original], 'auto'), 'local')
+                profile.unlink()
+                self.assertEqual(len(catalog.sources('', {})[0]), 1)
+                with patch('discovery.system_proxy', return_value=('未启用静态代理', set())):
+                    self.assertIn(original, discovery.inspect({}, [])[1])
+                    with patch('discovery.listeners', return_value={7890: (72, 123, 'other.exe')}):
+                        self.assertFalse(discovery.inspect({}, [])[1])
+                    active.write_text('mixed-port: 7890\nauthentication: [required]\n')
+                    self.assertFalse(discovery.inspect({}, [])[1])
+
     def test_one_process_listing_per_scan(self):
         with (tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp,
             patch('catalog.psutil.process_iter', return_value=[]) as processes,

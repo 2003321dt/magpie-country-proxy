@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+VERSION = json.loads((ROOT / 'package.json').read_bytes())['version']
 REGIONAL_STATE = Path(os.environ.get('MAGPIE_PROXY_REGIONAL_DIR', ROOT.parent)) / 'running.json'
 sys.path.insert(0, str(ROOT))
 try:
@@ -233,7 +234,7 @@ class Manager:
                     item.update(test=True, region=int(p['url'].rsplit(':', 1)[1]))
                 saved.append(item)
             missing = [dict(id=k, port=r['port']) for k, r in s.routes.items() if k not in s.saved]
-            return dict(pluginVersion='2.3.0', environment=self.environment,
+            return dict(pluginVersion=VERSION, environment=self.environment,
                         dns=self.dns, compatible=self.compatible, dnsDiagnostics=True,
                         folded=self.navigation(), regional=self.regional(), version=s.ver, groups=groups,
                         proxies=saved, nodes=public, errors=self.errors,

@@ -1,0 +1,34 @@
+name: 构建 Windows x64 免安装包
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 核对版本并生成发行包
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw '发布标签与 package.json 版本不一致' }
+          python -B -X utf8 build_portable.py
+      - name: 使用内置 Python 验证发行包
+        run: python -B -X utf8 verify_portable.py
+      - name: 上传发行包和校验文件
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $zip = "dist/magpie-country-proxy-$env:GITHUB_REF_NAME-windows-x64.zip"
+          gh release upload $env:GITHUB_REF_NAME $zip "$zip.sha256" --repo $env:GITHUB_REPOSITORY

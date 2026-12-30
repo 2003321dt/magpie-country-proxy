@@ -28,19 +28,21 @@ function alive(pid) {
 }
 
 export default async function countryProxy({ client, directory }, options = {}) {
-  // 配置本机路径后，地区脚本和状态只从仓库的 local 目录读取。
-  const standalone = existsSync(pathsFile)
+  // 发行包即使解压不完整也不回退到系统 Python 或上级目录的脚本。
+  const portable = (await readJSON(join(pageFolder, "package.json"))).portable === true
+  const standalone = portable || existsSync(pathsFile)
   const folder = standalone ? local : fileURLToPath(new URL("../", import.meta.url))
   const legacy = existsSync(join(folder, "ports.py"))
   const paths = standalone ? await readJSON(pathsFile) : {}
-  for (const key of ["python", "v2rayN"]) {
+  for (const key of portable ? ["v2rayN"] : ["python", "v2rayN"]) {
     if (paths[key] !== undefined && (typeof paths[key] !== "string" || !isAbsolute(paths[key]))) {
       throw new Error("local/paths.json 中的 " + key + " 必须是绝对路径")
     }
   }
   const bundledPython = join(folder, "../../python/pythonw.exe")
   const venv = join(pageFolder, ".venv", "Scripts", "pythonw.exe")
-  const python = process.env.MAGPIE_PROXY_PYTHON || paths.python || (existsSync(venv) && venv) ||
+  const python = portable ? join(pageFolder, "runtime", "pythonw.exe") :
+    process.env.MAGPIE_PROXY_PYTHON || paths.python || (existsSync(venv) && venv) ||
     (!standalone && existsSync(bundledPython) ? bundledPython : Bun.which("pythonw.exe"))
   const managerEnv = { ...process.env, MAGPIE_PROXY_REGIONAL_DIR: folder }
   if (paths.v2rayN) managerEnv.MAGPIE_V2RAYN_DIR = paths.v2rayN
@@ -68,7 +70,8 @@ export default async function countryProxy({ client, directory }, options = {}) 
         return
       }
       if (!python || !isAbsolute(python) || !existsSync(python)) {
-        await warn("找不到 Python，请检查仓库的 .venv 或 local/paths.json 中的 Python 路径。")
+        await warn(portable ? "缺少内置 Python，请重新完整解压 Windows x64 免安装包。" :
+          "找不到 Python，请检查仓库的 .venv 或 local/paths.json 中的 Python 路径。")
         return
       }
       if (!service || service.exitCode !== null) {
@@ -76,7 +79,8 @@ export default async function countryProxy({ client, directory }, options = {}) 
         if (retries.length < 3 && Number.isInteger(port) && port > 1024 && port < 65536) {
           retries.push(Date.now())
           if (service?.exitCode === 78) {
-            await warn("Python 无法加载依赖，请在插件使用的环境中按 requirements.txt 安装 psutil、PyYAML 和 pywin32。")
+            await warn(portable ? "内置依赖加载失败，请检查系统架构并重新完整解压免安装包。" :
+              "Python 无法加载依赖，请在插件使用的环境中按 requirements.txt 安装 psutil、PyYAML 和 pywin32。")
           }
           // 进程异常退出可能留下就绪标记。重启时由新的管理服务重新发布。
           await unlink(join(pageFolder, "page", "manager-ready-" + port + ".svg")).catch(() => {})

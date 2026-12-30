@@ -230,6 +230,7 @@ def clashnodes(path, live):
 
 
 PROGRAMS = {'v2rayN': ('v2rayn.exe',), 'Clash': ('clash.exe', 'clash for windows.exe', 'clash-win64.exe'),
+            'FlClash': ('flclash.exe', 'flclashcore.exe'),
             'Clash Verge': ('clash-verge.exe',),
             'Clash Party': ('mihomo-party.exe', 'clash-party.exe', 'mihomo party.exe', 'clash party.exe'),
             'Mihomo': ('mihomo.exe',)}
@@ -241,6 +242,8 @@ def app_icons():
     files = {}
     for proc in processes():
         name = (proc.info['name'] or '').lower()
+        if name == 'flclashcore.exe':
+            continue  # FlClash 的图标在桌面程序里，先启动的内核没有图标资源。
         for label, names in PROGRAMS.items():
             if name in names and label not in files:
                 try:
@@ -303,6 +306,11 @@ def sources(custom, live=None):
                      (app / 'mihomo-party/work', 'Clash Party'), (app / 'v2rayN', 'v2rayN'),
                      (home / '.config/clash', 'Clash'), (home / '.config/mihomo', 'Mihomo')]:
         scan(d, label)
+    # FlClash 会将当前订阅复制到运行配置。保留订阅文件作为稳定来源。
+    flclash = app / 'com.follow/clash'
+    profiles = [p for p in (flclash / 'profiles').glob('*') if p.suffix.lower() in ('.yaml', '.yml') and p.is_file()]
+    for p in profiles or [flclash / 'config.yaml']:
+        add(p, 'FlClash')
     for p in live:
         add(p, 'Mihomo')
     if custom:

@@ -9,6 +9,7 @@ country-proxy/
 !/package.json
 *.yaml
 *.yml
+!/.github/workflows/portable.yml
 *.db
 *.db-*
 *.sqlite*
@@ -24,6 +25,9 @@ control.lock
 tmp*/
 
 # 本机依赖与构建产物
+/build/
+/dist/
+/runtime/
 .venv/
 venv/
 __pycache__/
