@@ -31,6 +31,7 @@ FILES = (
     'README.md', 'requirements.txt', 'index.mjs', 'bindings.py', 'catalog.py', 'discovery.py',
     'dns_policy.py', 'manager.py', 'routes.py', 'page/boot.js', 'page/icon.svg', 'page/index.html',
     'ui/app.css', 'ui/app.js', 'ui/index.html', 'ui/brands/LICENSE',
+    'docs/images/accounts.png', 'docs/images/routing.png', 'docs/images/nodes.png', 'docs/images/environment.png',
 )
 WIN32 = ('win32/win32api.pyd', 'win32/win32crypt.pyd', 'win32/lib/win32con.py',
          'pywin32_system32/pywintypes311.dll')

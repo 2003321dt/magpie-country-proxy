@@ -2,6 +2,41 @@
 
 在 Windows 上为 Magpie 的供应商或单个账号分配代理。插件可以从本机 v2rayN、Clash 或 Mihomo 配置中读取节点，也可以跟随客户端当前的代理入口。支持批量分配、快速测速、出口检测和主备切换。换节点时，已有的独享入口会尽量保留原端口。
 
+[下载 Windows x64 免安装版](https://github.com/2003321dt/magpie-country-proxy/releases/latest) · [从源码加载](#在-windows-上从源码加载) · [分配代理](#分配代理)
+
+## 界面预览
+
+同一供应商下，两个账号可以分别使用东京和西雅图节点，其他账号继续跟随供应商。勾选多个账号后可批量配置。下图中的账号、节点和检测结果均为演示数据。
+
+![账号分流与批量配置，两个账号分别使用东京和西雅图节点](docs/images/accounts.png)
+
+<details>
+<summary>配置首选节点和备用节点</summary>
+
+在「高级选项」中选择备用节点。首选节点不可用时，插件会尝试切换到备用节点。若需要固定出口地区，请分别检测主备节点。
+
+![选择东京作为首选节点，大阪作为备用节点](docs/images/routing.png)
+
+</details>
+
+<details>
+<summary>比较节点延迟与出口地区</summary>
+
+快速测速后按延迟排序，再用「检测出口」核实地区。首连耗时和连接复用后的延迟分开显示。
+
+![本地节点按延迟排序，显示节点来源、内核、首连耗时和出口地区](docs/images/nodes.png)
+
+</details>
+
+<details>
+<summary>检查本机代理入口和内置运行环境</summary>
+
+在「高级设置 → 本地代理环境」查看客户端、内置内核版本和监听端口。点击「检测出口」可确认该入口当前使用的地区。
+
+![深色模式下的客户端运行状态、内置内核版本和本机入口](docs/images/environment.png)
+
+</details>
+
 ## Windows x64 免安装版
 
 1. 下载对应版本的 `magpie-country-proxy-v版本号-windows-x64.zip` 及同名 `.sha256` 文件。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对压缩包。GitHub 自动生成的源码压缩包不含运行环境。
