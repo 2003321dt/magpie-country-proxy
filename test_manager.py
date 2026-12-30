@@ -1,5 +1,8 @@
 """Windows 下运行 python -B -m unittest -v test_manager，使用独立配置和模拟账号。"""
+import http.client
 import json
+import secrets
+import threading
 import os
 import tempfile
 import unittest
@@ -42,6 +45,57 @@ class ProxyTest(unittest.TestCase):
     def assign(self, s, targets, choice='node', primary='jp'):
         s.assign(dict(targets=targets, choice=choice, primary=primary, mode='auto'), self.pool, {})
         s.save()
+
+    def test_embedded_page_can_recognize_expired_session(self):
+        with manager.ThreadingHTTPServer(('127.0.0.1', 0), manager.Page) as server:
+            server.host = f'127.0.0.1:{server.server_port}'
+            server.nonce = secrets.token_hex(32)
+            server.timeout = 3
+            worker = threading.Thread(target=server.handle_request)
+            worker.start()
+            conn = http.client.HTTPConnection(server.host, timeout=3)
+            try:
+                conn.request('POST', '/state', b'{}', {'Origin': 'null', 'X-Manager': secrets.token_hex(32)})
+                response = conn.getresponse()
+                self.assertEqual(response.status, 403)
+                self.assertEqual(json.loads(response.read()), {})
+                self.assertEqual(response.getheader('Access-Control-Allow-Origin'), 'null')
+            finally:
+                conn.close()
+                worker.join()
+
+    def test_navigation_is_separate_from_proxy_config(self):
+        before = self.settings.read_bytes(), self.providers.read_bytes()
+        prefs = {'accounts': True, 'status': False}
+        with patch('bindings.accounts', return_value=self.rows):
+            service = manager.Manager(self.root, 1)
+            service.enabled.set()
+            service.call('navigation', prefs)
+            with self.assertRaises(Problem):
+                service.call('navigation', {'accounts': 'false', 'status': False})
+            self.assertEqual(manager.Manager(self.root, 1).status()['folded'], prefs)
+            self.assertEqual(before, (self.settings.read_bytes(), self.providers.read_bytes()))
+            self.assertFalse((self.work / 'routes.json').exists())
+
+    def test_icons_use_local_custom_image_then_brand(self):
+        custom = '0123456789abcdef.ico'
+        (self.root / 'icons').mkdir()
+        (self.root / 'icons' / custom).write_bytes(b'icon')
+        self.providers.write_bytes(bindings.encode({'providers': [
+            {'id': 'codex', 'icon': 'file:' + custom},
+            {'id': 'deepseek', 'icon': 'deepseek-color'},
+            {'id': 'lab', 'icon': 'file:../settings.json'}]}))
+        (self.root / 'plugin-providers.json').write_bytes(bindings.encode([
+            {'id': 'codex', 'icon': 'data:image/png;base64,AA=='},
+            {'id': 'lab', 'icon': 'https://example.invalid/logo.png'}]))
+        with patch('bindings.accounts', return_value=self.rows):
+            service = manager.Manager(self.root, 1)
+            service.enabled.set()
+            icons = service.call('icons', {})
+        self.assertEqual(icons['codex']['src'], 'data:image/x-icon;base64,aWNvbg==')
+        self.assertTrue(icons['codex']['fallback']['mono'])
+        self.assertTrue(icons['deepseek']['src'].startswith('data:image/svg+xml;base64,'))
+        self.assertNotIn('lab', icons)
 
     def test_fixed_port_and_inheritance(self):
         s = self.read()

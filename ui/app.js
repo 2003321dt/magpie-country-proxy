@@ -3,9 +3,15 @@ const $ = id => document.getElementById(id)
 const auth = document.querySelector('meta[name=manager]').content
 const selected = new Set(), expanded = new Set(), tests = new Map()
 let data, tab = 'accounts', busy = false, testing = false, cancelTests = false
-let draft, changed = false, initialized = false, primary = '', section = 'ports'
+let draft, changed = false, primary = '', section = 'ports'
 const accountView = () => ['accounts','own','inherit'].includes(tab)
 const icons = new Map()
+const folded = {accounts:false, status:true}
+let lastIcons = 0, iconRequest = 0, retryTimer, retryCount = 0, needsReload = false
+// 搜索和单独设置筛选临时展开，离开后恢复全部账号原有的展开状态。
+const collapsedResults = new Set()
+const filtering = () => tab==='own' || !!$('search').value.trim()
+$('brand').hidden = parent!==window
 const proxies = new Map(), nodes = new Map(), clients = new Map()
 const safe = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c])
 const matches = (...values) => values.join(' ').toLowerCase().includes($('search').value.toLowerCase().trim())
@@ -20,7 +26,8 @@ const paths = {
   port:'M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm0 11h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1ZM7 6.5h.01M7 17.5h.01',
   settings:'m10.3 2-.5 2.2-2.1 1.2-2.2-.6-2.1 3.6L5 10v3.8l-1.6 1.8L5.5 19l2.2-.6 2.1 1.2.5 2.4h3.4l.5-2.4 2.1-1.2 2.2.6 2.1-3.4-1.6-1.8V10l1.6-1.6-2.1-3.6-2.2.6-2.1-1.2-.5-2.2ZM15.3 12a3.3 3.3 0 1 1-6.6 0 3.3 3.3 0 0 1 6.6 0',
   sliders:'M3 7h3m6 0h9m-3 10h3M3 17h9M12 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0m6 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
-  batch:'M7 4h14M7 12h8M7 20h6M3 4h.01M3 12h.01M3 20h.01m12-3 2 2 5-6',
+  expand:'m7 9 5-5 5 5M7 15l5 5 5-5',
+  collapse:'m7 4 5 5 5-5M7 20l5-5 5 5',
   search:'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5L21 21',
   close:'m6 6 12 12M18 6 6 18',
   info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 16v-4h-1m1-4h.01',
@@ -40,36 +47,59 @@ function icon(key) {
 if (new URLSearchParams(location.search).get('dark')==='1') document.documentElement.dataset.theme='dark'
 for (const el of document.querySelectorAll('[data-icon]')) el.insertAdjacentHTML('afterbegin',icon(el.dataset.icon))
 
-function loadIcons() {
-  function apply(entries) {
-    icons.clear()
-    for (const [id, pic] of entries) {
-      if (typeof pic?.src==='string' && pic.src.length<=360000 &&
-          /^data:image\/(?:png|svg\+xml|webp|jpe?g)(?:;[^,]*)?,/i.test(pic.src)) icons.set(id,pic)
+function nativeIcons() {
+  if (parent===window) return Promise.resolve([])
+  // 服务页跳转后桥对象已卸载，通过原来的父窗口读取已声明的权限。
+  return new Promise(resolve=>{
+    const id = crypto.getRandomValues(new Uint32Array(1))[0] || 1
+    const timer = setTimeout(()=>finish([]),3500)
+    function finish(list) {
+      clearTimeout(timer)
+      removeEventListener('message',receive)
+      resolve(list)
     }
-    if (data && accountView() && !$('edit').open) render()
-  }
-  const fallback = () => api('icons').then(cache=>apply(Object.entries(cache))).catch(()=>{})
-  if (parent===window) return fallback()
-  // 进入页面服务后桥对象随引导页卸载，使用同一窗口的 Magpie read 消息。
-  const id = Math.floor(Math.random()*1e9)+100
-  const timer = setTimeout(()=>{ removeEventListener('message',receive); fallback() },3500)
-  function receive(e) {
-    const m = e.data
-    if (e.source!==parent || m?.magpie!==1 || m.id!==id) return
-    clearTimeout(timer)
-    removeEventListener('message',receive)
-    if (Array.isArray(m.result)) apply(m.result.map(p=>[p.id,p.icon]))
-    else fallback()
-  }
-  addEventListener('message',receive)
-  parent.postMessage({magpie:1,id,method:'read',params:{name:'providers:list',params:{}}},'*')
+    function receive(e) {
+      const m=e.data
+      if (e.source===parent && m?.magpie===1 && m.id===id)
+        finish(Array.isArray(m.result)?m.result:[])
+    }
+    addEventListener('message',receive)
+    parent.postMessage({magpie:1,id,method:'read',params:{name:'providers:list',params:{}}},'*')
+  })
 }
-function providerMark(group) {
-  const pic = icons.get(group.provider)
-  if (pic) return '<span class="avatar logo'+(pic.mono?' mono':'')+'"><img alt="" src="'+safe(pic.src)+'"></span>'
-  const text = String(group.name || '').trim().replace(/^(?:api|www)\./i,'') || '?'
-  return '<span aria-hidden="true" class="avatar tone-'+((text.codePointAt(0)+text.length)%4)+'">'+safe(Array.from(text)[0].toUpperCase())+'</span>'
+
+async function loadIcons() {
+  const request=++iconRequest
+  lastIcons=Date.now()
+  const [native,local]=await Promise.all([nativeIcons(),api('icons').catch(()=>null)])
+  if (request!==iconRequest || (!native.length && !local)) return
+  const byId=new Map(native.filter(p=>p?.id).map(p=>[p.id,p.icon]))
+  for (const g of data.groups) {
+    const cached=local?.[g.provider]
+    const pics=[byId.get(g.provider),cached,cached?.fallback].filter(pic=>
+      typeof pic?.src==='string' && pic.src.length<=360000 &&
+      /^data:image\/(?:png|svg\+xml|webp|jpe?g|x-icon|vnd\.microsoft\.icon)(?:;[^,]*)?,/i.test(pic.src))
+    icons.set(g.provider,pics.filter((pic,i)=>pics.findIndex(other=>other.src===pic.src)===i))
+  }
+  // 只替换图标，保持账号行焦点、复选框和滚动位置。
+  for (const el of $('list').querySelectorAll('[data-provider]')) paintIcon(el)
+}
+function paintIcon(el, index=0) {
+  const pic=icons.get(el.dataset.provider)?.[index]
+  if (!pic) {
+    el.innerHTML=icon('layers')
+    return
+  }
+  if (el.firstElementChild?.getAttribute('src')===pic.src) {
+    el.firstElementChild.classList.toggle('mono',!!pic.mono)
+    return
+  }
+  const img=new Image()
+  img.alt=''
+  img.className=pic.mono?'mono':''
+  img.onerror=()=>{ if (img.parentNode===el) paintIcon(el,index+1) }
+  img.src=pic.src
+  el.replaceChildren(img)
 }
 
 const button = (type,id,label,glyph,disabled=false) =>
@@ -82,7 +112,9 @@ function notice(message='', warn=false) {
 async function api(method, body={}) {
   const response = await fetch(method, {method:'POST', cache:'no-store', credentials:'omit',
     headers:{'Content-Type':'application/json','X-Manager':auth}, body:JSON.stringify(body),
-    signal:AbortSignal.timeout(65000)})
+    signal:AbortSignal.timeout(method==='icons'?5000:method==='state'?22000:65000)})
+  if (response.status===403) throw new Error('管理服务已重启或拒绝访问，请重新连接', {cause:403})
+  if (!response.headers.get('Content-Type')?.includes('application/json')) throw new Error('本机管理服务未返回数据，请检查插件端口')
   const result = await response.json()
   if (!response.ok) throw new Error(result.error || '服务已重启，请刷新整个页面')
   return result
@@ -106,13 +138,9 @@ function update(next, force=false) {
   $('source').value = clients.has(src) ? src : ''
   const rows = data.groups.flatMap(g => g.rows)
   for (const k of selected) if (!rows.some(r => r.id===k && r.editable)) selected.delete(k)
-  if (!initialized) {
-    for (const g of data.groups) expanded.add(g.id)
-    initialized = true
-  }
   $('online').className = data.paused ? 'paused' : 'live'
-  $('online').textContent = data.paused ? '已手动暂停代理' : 'Magpie 已连接'
-  if (!data.paused) $('online').insertAdjacentHTML('beforeend','<span>自动同步</span>')
+  $('online').textContent = data.paused ? '已暂停代理' : '已连接'
+  $('online').title = data.paused ? '已手动暂停代理' : 'Magpie 已连接，自动同步中'
   $('version').hidden = !data.pluginVersion
   $('version').textContent = 'v'+data.pluginVersion
   const own = rows.filter(r=>r.proxy).length
@@ -132,15 +160,27 @@ async function refresh(force=false, scan=false) {
     const external = data && next.version!==data.version
     if (external) for (const key of proxies.keys()) tests.delete(key)
     if (scan) tests.clear()
-    if (force) loadIcons()
+    clearTimeout(retryTimer)
+    retryCount=0
+    needsReload=false
+    $('problem').hidden=true
+    $('list').hidden=false
+    if (!data && next.folded) Object.assign(folded,next.folded)
+    if (force || external || changed || !data || Date.now()-lastIcons>=60000) loadIcons()
     update(next,force || changed)
     if (force || external || changed) notice(external?'已同步 Magpie 的最新设置':scan?'已重新读取本地配置':'')
     changed = false
   } catch(e) {
+    if (scan) return notice(e.message,true)
     changed = true
     $('online').textContent = '等待重新连接'
     $('online').className = ''
-    notice(e.message,true)
+    needsReload=e.cause===403
+    $('problem').hidden=false
+    $('list').hidden=$('tools').hidden=true
+    $('reason').textContent=['TypeError','TimeoutError'].includes(e.name)?'本机管理服务未响应，请检查插件是否正在运行。':e.message
+    clearTimeout(retryTimer)
+    if (!needsReload && ++retryCount<=3) retryTimer=setTimeout(()=>refresh(),retryCount*1000)
   } finally { busy = false; trigger.removeAttribute('aria-busy') }
 }
 function routeLabel(row) {
@@ -164,15 +204,18 @@ function table(kind, headings, body) {
 }
 function showAccounts() {
   batch()
-  let groups=0, count=0
+  let groups=0, count=0, opened=0
   const content = data.groups.map(g=>{
     const rows = g.rows.filter(r=>(tab==='accounts' || (tab==='own')===!!r.proxy) && matches(g.name,r.name,r.label,nodes.get(proxies.get(r.proxy)?.route?.primary)?.name))
     if (!rows.length) return ''
     groups++; count+=rows.length
-    const open = expanded.has(g.id) || $('search').value || tab!=='accounts'
+    const open = filtering()?!collapsedResults.has(g.id):expanded.has(g.id)
+    if (open) opened++
+    const own=rows.filter(r=>r.proxy).length
     return '<details data-group="'+safe(g.id)+'" '+(open?'open':'')+'><summary>'+
-      '<div class="provider">'+icon('arrow')+providerMark(g)+'<span class="name">'+safe(g.name)+'</span></div>'+
-      '<span class="count">'+rows.length+'<span> 个账号</span></span>'+routeLabel(g)+
+      '<div class="provider">'+icon('arrow')+'<span class="avatar" aria-hidden="true" data-provider="'+safe(g.provider)+'"></span>'+
+      '<span class="name" title="'+safe(g.name)+'">'+safe(g.name)+'</span><span class="count">'+rows.length+'</span>'+
+      (own?'<span class="badge own">单独设置 '+own+'</span>':'')+'</div>'+routeLabel(g)+
       '<div class="ops">'+button('assign',g.id,'默认代理','sliders',!g.editable)+'</div></summary>'+
       rows.map(r=>'<div class="row account"><label class="identity"><input type="checkbox" aria-label="选择 '+safe(r.name)+'" data-select="'+safe(r.id)+'" '+
         (selected.has(r.id)?'checked ':'')+(r.editable?'':'disabled')+'><span class="name">'+safe(r.name)+
@@ -180,7 +223,9 @@ function showAccounts() {
         routeLabel(r)+'<div class="ops">'+button('assign',r.id,r.editable?'配置':'只读',r.editable?'edit':'lock',!r.editable)+'</div></div>').join('')+'</details>'
   }).join('')
   $('meta').textContent=groups+' 家供应商 · '+count+' 个账号'
-  return table('accounts',['供应商与账号','账号数','当前代理','操作'],content)
+  $('expand').hidden=!groups
+  expandLabel(opened===groups)
+  return table('accounts',['供应商与账号','当前代理','操作'],content)
 }
 function engine(node, mode='auto') {
   if (!node) return ''
@@ -238,20 +283,22 @@ function showRuntime() {
     '<div class="box info events"><h3>'+icon('history')+'最近运行记录</h3>'+(data.events.map(t=>'<p>'+safe(t)+'</p>').join('')||'<p>暂无运行记录</p>')+'</div></div>'
 }
 function render() {
-  if (!data) return
+  updateNav()
+  if (!data || !$('problem').hidden) return
   const accounts=accountView(), advanced=tab==='status'
   $('batch').hidden = !accounts
   $('clear').hidden = !accounts || !selected.size
   for (const id of ['source','scan','testAll']) $(id).hidden = tab!=='nodes'
   $('tools').hidden = advanced && section!=='ports'
-  $('sections').hidden = !advanced
-  for (const b of document.querySelectorAll('[data-section]')) b.setAttribute('aria-pressed',b.dataset.section===section)
-  $('title').textContent={accounts:'全部账号',own:'单独设置',inherit:'跟随供应商',nodes:'本地节点',status:'高级设置'}[tab]
+  $('expand').hidden=!accounts
+  $('title').textContent=advanced?document.querySelector('[data-section="'+section+'"]').textContent:
+    {accounts:'全部账号',own:'单独设置',inherit:'跟随供应商',nodes:'本地节点'}[tab]
   $('meta').textContent=''
   $('tools').classList.toggle('node-tools',tab==='nodes')
   $('search').placeholder = accounts?'搜索供应商、脱敏账号或节点':tab==='nodes'?'搜索节点、来源或协议':'搜索代理名称、地区或端口'
   const content = accounts?showAccounts():advanced?{ports:showPorts,sources:showSources,runtime:showRuntime}[section]():showNodes()
   $('list').innerHTML = content || '<div class="empty">'+icon('search')+'没有匹配的记录</div>'
+  if (accounts) for (const el of $('list').querySelectorAll('[data-provider]')) paintIcon(el)
 }
 function selectedMode() {
   return $('mode').value==='local'?'local':$('core').value || $('mode').value
@@ -389,10 +436,27 @@ async function check(ids, saved=false, mode='auto') {
   if ($('edit').open) picks()
   else render()
 }
+function expandLabel(allOpen) {
+  $('expand').innerHTML=allOpen?icon('collapse')+'全部收起':icon('expand')+'全部展开'
+}
+function rememberGroup(el) {
+  const id=el.dataset.group
+  if (filtering()) collapsedResults[el.open?'delete':'add'](id)
+  else expanded[el.open?'add':'delete'](id)
+}
 $('list').addEventListener('toggle',e=>{
-  if (tab==='accounts' && e.target.matches('details[data-group]') && e.target.isConnected && !$('search').value)
-    expanded[e.target.open?'add':'delete'](e.target.dataset.group)
+  if (!e.target.matches('details[data-group]') || !e.target.isConnected) return
+  rememberGroup(e.target)
+  expandLabel(!$('list').querySelector('details:not([open])'))
 },true)
+$('expand').onclick=()=>{
+  const open=!!$('list').querySelector('details:not([open])')
+  for (const group of $('list').querySelectorAll('details[data-group]')) {
+    group.open=open
+    rememberGroup(group)
+  }
+  expandLabel(open)
+}
 $('list').onchange=e=>{
   const id=e.target.dataset.select
   if (id) { selected[e.target.checked?'add':'delete'](id); batch() }
@@ -414,24 +478,42 @@ function renderResults() {
   const offset = document.querySelector('.workspace').getBoundingClientRect().top
   if (offset < -1) window.scrollBy(0,offset)
 }
-document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
+function updateNav() {
+  for (const b of document.querySelectorAll('nav [data-tab],nav [data-section]')) {
+    const active=b.dataset.section?tab==='status' && section===b.dataset.section:b.dataset.tab===tab
+    b.classList.toggle('active',active || b.dataset.tab==='accounts' && accountView())
+    if (active && b.dataset.tab!=='status') b.setAttribute('aria-current','page')
+    else b.removeAttribute('aria-current')
+  }
+  for (const b of document.querySelectorAll('[data-fold]')) {
+    const shut=folded[b.dataset.fold], sub=$(b.getAttribute('aria-controls'))
+    b.setAttribute('aria-expanded',String(!shut))
+    for (const child of sub.children) child.hidden=shut && !child.classList.contains('active')
+    sub.hidden=!sub.querySelector('button:not([hidden])')
+  }
+}
+let navSave=Promise.resolve()
+function fold(key,shut) {
+  folded[key]=shut
+  updateNav()
+  const prefs={...folded}
+  navSave=navSave.then(()=>api('navigation',prefs)).catch(()=>notice('折叠状态仅在本次页面生效',true))
+}
+document.querySelector('nav').onclick=e=>{
+  const b=e.target.closest('button')
+  if (!b || !data || !$('problem').hidden) return
+  const key=b.dataset.fold || b.dataset.tab
+  if (b.dataset.fold || (key===tab && key in folded)) return fold(key,!folded[key])
   if (testing && tab==='nodes') cancelTests=true
-  tab=b.dataset.tab
-  section='ports'
-  document.querySelectorAll('[data-tab]').forEach(t=>{
-    t.classList.toggle('active',t===b)
-    if (t===b) t.setAttribute('aria-current','page')
-    else t.removeAttribute('aria-current')
-  })
+  tab=b.dataset.section?'status':key
+  section=b.dataset.section || 'ports'
+  if (key==='status' && folded.status) fold('status',false)
+  selected.clear()
+  collapsedResults.clear()
   $('search').value=''
   notice()
   renderResults()
-})
-document.querySelectorAll('[data-section]').forEach(b=>b.onclick=()=>{
-  section=b.dataset.section
-  $('search').value=''
-  renderResults()
-})
+}
 $('choice').onchange=choice
 $('filter').oninput=()=>{ $('picks').scrollTop=0; picks() }
 $('client').onchange=()=>{
@@ -444,11 +526,17 @@ $('picks').onchange=e=>{ primary=e.target.value; plan() }
 $('backup').onchange=plan
 $('mode').onchange=()=>{ if ($('mode').value!=='independent') $('core').value=''; picks() }
 $('core').onchange=()=>{ if ($('core').value) $('mode').value='independent'; picks() }
-$('search').oninput=renderResults
+$('search').oninput=()=>{ collapsedResults.clear(); renderResults() }
 $('source').onchange=renderResults
 $('batch').onclick=()=>open([...selected])
 $('clear').onclick=()=>{selected.clear();render()}
-$('refresh').onclick=()=>refresh(true)
+$('retry').onclick=()=>{
+  if (needsReload) return location.reload()
+  retryCount=0
+  clearTimeout(retryTimer)
+  refresh(true)
+}
+$('refresh').onclick=()=> $('problem').hidden ? refresh(true) : $('retry').click()
 $('scan').onclick=()=>refresh(true,true)
 $('try').onclick=()=>check([primary],false,selectedMode())
 $('testAll').onclick=()=>{if(testing) cancelTests=true; else check(currentNodes().filter(n=>n.local||n.engine).map(n=>n.id))}
@@ -460,4 +548,4 @@ $('apply').onclick=()=>{
   save('apply',{...draft,choice:$('choice').value,primary,backup:$('backup').value,mode:selectedMode(),saved:$('saved').value})
 }
 refresh(true)
-setInterval(()=>{ if (!document.hidden) refresh() },5000)
+setInterval(()=>{ if (!document.hidden && $('problem').hidden) refresh() },5000)

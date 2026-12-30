@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises"
+import { readFile, unlink } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -70,6 +70,8 @@ export default async function countryProxy({ client, directory }, options = {}) 
         retries = retries.filter(t => Date.now() - t < 300_000)
         if (retries.length < 3 && Number.isInteger(port) && port > 1024 && port < 65536) {
           retries.push(Date.now())
+          // 进程异常退出可能留下就绪标记。重启时由新的管理服务重新发布。
+          await unlink(join(pageFolder, "page", "manager-ready-" + port + ".svg")).catch(() => {})
           service = Bun.spawn([python, "-I", "-B", "-X", "utf8", join(pageFolder, "manager.py"),
             directory, String(gateway.pid), String(process.pid), String(port)], {
             cwd: pageFolder, env: managerEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true,

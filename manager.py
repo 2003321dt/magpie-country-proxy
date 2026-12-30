@@ -23,6 +23,30 @@ import routes
 from routes import Problem
 
 
+BRANDS = {
+    'agy-cli': 'antigravity-color', 'antigravity': 'antigravity-color',
+    'codex': 'openai', 'openai': 'openai', 'chatgpt': 'openai',
+    'claude': 'claude-color', 'gemini': 'gemini-color', 'cursor': 'cursor',
+    'copilot': 'githubcopilot', 'deepseek': 'deepseek-color', 'grok': 'grok',
+    'kiro': 'kiro-color', 'minimax-code': 'minimax-color', 'integrate-api-nvidia': 'nvidia-color',
+    'opencode-zen-free': 'opencode', 'qoder': 'qoder', 'qoder-cn': 'qoder',
+    'qwenwork': 'qwen-color', 'trae-cn': 'trae', 'trae-global': 'trae',
+    'workbuddy': 'workbuddy-color', 'workbuddy-ai': 'workbuddy-color',
+}
+
+
+def icon_file(path, mono=False):
+    try:
+        with path.open('rb') as src:
+            raw = src.read(256 * 1024 + 1)
+    except OSError:
+        return None
+    if not raw or len(raw) > 256 * 1024:
+        return None
+    mime = {'.svg': 'svg+xml', '.jpg': 'jpeg', '.ico': 'x-icon'}.get(path.suffix, path.suffix[1:])
+    return dict(src='data:image/' + mime + ';base64,' + base64.b64encode(raw).decode(), mono=mono)
+
+
 def physical():
     shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
     script = """
@@ -95,23 +119,60 @@ class Manager:
             pass
         return 0
 
+    def navigation(self, prefs=None):
+        path = self.work / 'navigation.json'
+
+        def valid(value):
+            return (isinstance(value, dict) and value.keys() == {'accounts', 'status'}
+                    and all(isinstance(v, bool) for v in value.values()))
+
+        if prefs is not None:
+            if not valid(prefs):
+                raise Problem('无效的导航设置')
+            bindings.atomic(path, bindings.encode(prefs))
+            return prefs
+        try:
+            saved = bindings.decode(path.read_bytes())
+            if valid(saved):
+                return saved
+        except (OSError, ValueError):
+            pass
+        return {'accounts': False, 'status': True}
+
     def local_icons(self):
-        # 单独在浏览器打开时没有 Magpie 页面桥，只读取本机已缓存的图片。
-        path = self.directory / 'plugin-providers.json'
+        # 仅返回本机数据，不请求供应商提供的远程地址。
         result = {}
-        if path.is_file():
-            for p in bindings.decode(path.read_bytes()):
-                src = p.get('icon') or ''
-                if isinstance(src, str) and src.startswith('data:image/') and len(src) <= 360000:
-                    result[p['id']] = dict(src=src)
-        for pid, p in self.snapshot().providers.items():
-            icon = p.get('icon') or ''
-            if not isinstance(icon, str) or not re.fullmatch(r'file:[\da-f]{16}\.(svg|png|webp|jpg|jpeg)', icon):
+        try:
+            plugins = bindings.decode((self.directory / 'plugin-providers.json').read_bytes())
+        except (ValueError, OSError):
+            plugins = []
+        for item in plugins if isinstance(plugins, list) else []:
+            if not isinstance(item, dict) or not isinstance(item.get('id'), str):
                 continue
-            img = self.directory / 'icons' / icon[5:]
-            if img.is_file() and img.stat().st_size <= 256 * 1024:
-                mime = {'.svg': 'svg+xml', '.jpg': 'jpeg'}.get(img.suffix, img.suffix[1:])
-                result[pid] = dict(src='data:image/' + mime + ';base64,' + base64.b64encode(img.read_bytes()).decode())
+            src = item.get('icon')
+            if isinstance(src, str) and src.startswith('data:image/') and len(src) <= 360000:
+                result[item['id']] = dict(src=src)
+
+        providers = bindings.decode((self.directory / 'providers.json').read_bytes())['providers']
+        brands = BRANDS.copy()
+        for p in providers:
+            pid, name = p['id'], p.get('icon')
+            if not isinstance(name, str):
+                continue
+            if re.fullmatch(r'file:[\da-f]{16}\.(svg|png|webp|jpg|jpeg|ico)', name):
+                pic = icon_file(self.directory / 'icons' / name[5:])
+                if pic:
+                    result[pid] = pic
+            elif name in BRANDS.values():
+                brands[pid] = name
+
+        for pid, name in brands.items():
+            pic = icon_file(ROOT / 'ui/brands' / (name + '.svg'), mono=not name.endswith('-color'))
+            if pic:
+                if pid in result:
+                    result[pid]['fallback'] = pic
+                else:
+                    result[pid] = pic
         return result
 
     def status(self):
@@ -139,7 +200,7 @@ class Manager:
                     item.update(test=True, region=int(p['url'].rsplit(':', 1)[1]))
                 saved.append(item)
             missing = [dict(id=k, port=r['port']) for k, r in s.routes.items() if k not in s.saved]
-            return dict(pluginVersion='2.1.0', regional=self.regional(), version=s.ver, groups=groups, proxies=saved, nodes=public, errors=self.errors,
+            return dict(pluginVersion='2.1.0', folded=self.navigation(), regional=self.regional(), version=s.ver, groups=groups, proxies=saved, nodes=public, errors=self.errors,
                         paused=self.paused, events=list(self.pool.events), missing=missing,
                         path=s.state.get('path', ''), globalName=s.display(s.settings.get('proxy') or '') if s.settings.get('proxy') else '系统默认')
 
@@ -161,6 +222,8 @@ class Manager:
     def call(self, action, body):
         if not self.enabled.wait(15):
             raise Problem('正在初始化本地配置，请稍后刷新')
+        if action == 'navigation':
+            return self.navigation(body)
         if action == 'icons':
             return self.local_icons()
         if action == 'state':
@@ -296,8 +359,11 @@ class Page(BaseHTTPRequestHandler):
         self.reply(204 if self.allowed() else 403, b'', cors=self.allowed())
 
     def do_POST(self):
-        if not self.allowed() or not secrets.compare_digest(self.headers.get('X-Manager', ''), self.server.nonce):
+        if not self.allowed():
             return self.reply(403, {})
+        if not secrets.compare_digest(self.headers.get('X-Manager', ''), self.server.nonce):
+            # 服务重启后，允许沙箱中的旧页面识别 403，只返回空对象。
+            return self.reply(403, {}, cors=True)
         try:
             size = int(self.headers.get('Content-Length', 0))
             if not 0 < size <= 32768 or self.headers.get_content_type() != 'application/json':
@@ -331,10 +397,22 @@ def serve(directory, pid, parent, port):
     monitor = threading.Thread(target=manager.monitor, daemon=True)
     monitor.start()
     server.timeout = 1
+    # Magpie 桌面引导页只能读取插件静态资源，不能直接探测管理端口。
+    marker = ROOT / 'page' / f'manager-ready-{port}.svg'
+    try:
+        bindings.atomic(marker, (ROOT / 'page/icon.svg').read_bytes())
+    except OSError:
+        # 只读安装仍可手动进入本机服务。
+        marker = None
     try:
         while owner.is_running() and host.is_running():
             server.handle_request()
     finally:
+        if marker:
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError:
+                pass
         manager.stop.set()
         server.server_close()
         with manager.lock:

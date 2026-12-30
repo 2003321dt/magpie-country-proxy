@@ -1,15 +1,64 @@
-(async () => {
-  const bridge = window.magpie
-  const timeout = ms => new Promise(resolve => setTimeout(resolve, ms))
-  await Promise.race([bridge?.ready, timeout(1800)])
-  const options = await Promise.race([bridge?.options?.get?.(), timeout(900)]).catch(() => null)
-  const port = Number(options?.port) || 17389
-  // Web 由 Magpie 代理页面服务。桌面端由 WebView 直接打开本机端口。
-  const service = bridge?.service || "http://127.0.0.1:" + port + "/"
+const message = document.querySelector('p')
+const retry = document.getElementById('retry')
+const direct = document.getElementById('direct')
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+// 桌面端的引导页限制了网络请求，只检查本插件目录的就绪标记。
+function ready(port) {
+  return new Promise(resolve => {
+    const img = new Image()
+    img.onload = () => resolve(true)
+    img.onerror = () => resolve(false)
+    img.src = 'manager-ready-' + port + '.svg?t=' + Date.now()
+  })
+}
+
+async function connect() {
+  retry.hidden = direct.hidden = true
+  message.textContent = '正在连接本机管理服务…'
+  try {
+    const bridge = window.magpie
+    const timeout = () => pause(5000).then(() => { throw new Error('Magpie 响应超时，请重试。') })
+    if (!bridge) {
+      retry.onclick = () => location.reload()
+      throw new Error('无法加载 Magpie 页面桥，请重新连接。')
+    }
+    await Promise.race([bridge.ready, timeout()])
+    let service = bridge.service
+    if (!service) {
+      const options = await Promise.race([bridge.options.get(), timeout()])
+      const port = Number(options?.port ?? 17389)
+      if (!Number.isInteger(port) || port <= 1024 || port > 65535) throw new Error('请检查插件的管理端口设置。')
+      service = 'http://127.0.0.1:' + port + '/'
+      let found = false
+      for (const delay of [0, 250, 500, 1000, 2000, 3000, 4000, 5000]) {
+        await pause(delay)
+        if (await Promise.race([ready(port), pause(1200)])) {
+          found = true
+          break
+        }
+        message.textContent = '正在等待本机管理服务启动…'
+      }
+      if (!found) {
+        message.textContent = '未检测到服务就绪标记，请检查插件是否运行。若安装目录只读，可直接尝试打开。'
+        direct.onclick = () => navigate(service, bridge)
+        retry.hidden = direct.hidden = false
+        return
+      }
+    }
+    navigate(service, bridge)
+  } catch (err) {
+    message.textContent = err.message || '无法获取 Magpie 的插件设置，请重试。'
+    retry.hidden = false
+  }
+}
+
+function navigate(service, bridge) {
   const target = new URL(service, location.href)
-  if (!target.pathname.endsWith("/")) target.pathname += "/"
-  if (bridge?.dark) target.searchParams.set("dark", "1")
+  if (!target.pathname.endsWith('/')) target.pathname += '/'
+  if (bridge.theme?.dark) target.searchParams.set('dark', '1')
   location.replace(target.href)
-})().catch(() => {
-  document.querySelector("p").textContent = "无法连接代理管理器。请检查本机服务，再重新打开插件。"
-})
+}
+
+retry.onclick = connect
+connect()

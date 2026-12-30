@@ -3,6 +3,7 @@
 .env.*
 .config/
 /local/
+/page/manager-ready-*.svg
 country-proxy/
 *.json
 !/package.json

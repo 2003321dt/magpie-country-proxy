@@ -10,32 +10,36 @@
 </head>
 <body>
 <main>
-  <header>
-    <div class="brand">
-      <svg class="mark" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-        <path d="M11 11h14a5 5 0 0 1 0 10H15a4.5 4.5 0 0 0 0 9h14" stroke="white" stroke-width="2.6"/>
-        <circle cx="11" cy="11" r="4.2" fill="#a8ffdd"/><circle cx="29" cy="30" r="3.6" fill="white"/>
-      </svg>
-      <h1>代理管理器</h1><small id="version" hidden></small>
-    </div>
-    <span id="online" role="status">正在连接本机网关</span>
-    <button id="refresh" data-icon="refresh" aria-label="刷新" title="刷新">刷新</button>
+  <header id="brand" hidden>
+    <h1>代理管理器</h1><small id="version" hidden></small>
   </header>
   <div class="shell">
   <nav aria-label="代理管理">
-    <button data-tab="accounts" data-icon="users" class="active" aria-current="page">全部账号<b id="total">–</b></button>
-    <button data-tab="own" data-icon="sliders">单独设置<b id="ownCount">–</b></button>
-    <button data-tab="inherit" data-icon="globe">跟随供应商<b id="inheritCount">–</b></button>
+    <div class="nav-head">
+      <button data-tab="accounts" data-icon="users" class="active" aria-current="page">全部账号<b id="total">–</b></button>
+      <button data-fold="accounts" data-icon="arrow" aria-controls="filters" aria-label="账号筛选" aria-expanded="true"></button>
+    </div>
+    <div id="filters" class="sub">
+      <button data-tab="own">单独设置<b id="ownCount">–</b></button>
+      <button data-tab="inherit">跟随供应商<b id="inheritCount">–</b></button>
+    </div>
     <button data-tab="nodes" data-icon="route">本地节点<b id="nodeCount">–</b></button>
-    <button data-tab="status" data-icon="settings">高级设置</button>
-  </nav>
-  <div class="workspace">
-  <div id="toolbar">
-    <div class="title"><h2 id="title">全部账号</h2><small id="meta"></small></div>
-    <div id="sections" hidden>
+    <div class="nav-head">
+      <button data-tab="status" data-icon="settings">高级设置</button>
+      <button data-fold="status" data-icon="arrow" aria-controls="sections" aria-label="高级设置子项" aria-expanded="false"></button>
+    </div>
+    <div id="sections" class="sub" hidden>
       <button data-section="ports">已保存代理与端口</button>
       <button data-section="sources">节点来源</button>
       <button data-section="runtime">运行与日志</button>
+    </div>
+  </nav>
+  <div class="workspace">
+  <div id="toolbar">
+    <div class="title">
+      <h2 id="title">全部账号</h2><small id="meta"></small>
+      <span id="online" role="status">正在连接</span>
+      <button id="refresh" class="quiet" data-icon="refresh" aria-label="刷新" title="刷新"></button>
     </div>
     <div id="notice" role="status"></div>
     <div class="tools" id="tools">
@@ -45,10 +49,16 @@
       <select id="source" aria-label="节点来源" hidden></select>
       <button id="scan" data-icon="refresh" hidden>重新扫描</button>
       <button id="testAll" data-icon="pulse" class="primary" hidden>检测列表</button>
+      <button id="expand" class="quiet" hidden>全部展开</button>
       <button id="clear" data-icon="close" class="quiet" hidden>清空选择</button>
-      <button id="batch" data-icon="batch" class="primary" disabled>批量配置<span id="selected" hidden></span></button>
+      <button id="batch" class="primary" disabled>批量配置<span id="selected" hidden></span></button>
     </div>
   </div>
+  <section id="problem" class="box" hidden>
+    <h3>暂时无法连接代理管理器</h3>
+    <p id="reason" role="alert"></p>
+    <button id="retry" class="primary" data-icon="refresh">重新连接</button>
+  </section>
   <section id="list" aria-label="列表"><div class="empty">正在读取账号与节点…</div></section>
   <footer data-icon="info">代理分配仅作用于 Magpie。修改后请刷新已打开的原生设置，再继续编辑。</footer>
   </div>
