@@ -402,7 +402,11 @@ function showEnvironment() {
     (clientsHtml||'<p>未发现客户端。请先启动客户端，或在「节点来源」添加配置。</p>')+
     '<p>Windows 系统代理 · '+safe(env.system)+'</p></div>'+
     '<div class="box info"><h3>'+icon('pulse')+'运行环境</h3><div class="client">'+(env.bundled?'内置 ':'')+'Python '+safe(env.python)+badge('依赖已加载')+'</div>'+
-    tools.map(([name,ok])=>'<div class="client">'+name+badge(ok?'已找到':'未找到',!ok)+'</div>').join('')+
+    tools.map(([name,ok])=>{
+      const version=env.coreVersions?.[name]
+      return '<div class="client">'+name+badge(ok?(version?'内置 '+safe(version):'已找到'):'未找到',!ok)+'</div>'
+    }).join('')+
+    (env.coreVersions?.Xray&&(!env.xray||!env.mihomo)?'<p class="risk">缺少内置代理内核，请重新完整解压免安装包。</p>':'')+
     (!env.xray&&!env.mihomo?'<p>固定配置节点需要兼容的独立内核。可在「本机入口」选择 HTTP 或混合端口，跟随客户端出口。</p>':'')+
     (!env.curl?'<p class="risk">测速和出口检测需要系统 curl.exe。</p>':'')+'</div>'+
     '<div class="box info endpoints"><h3>'+icon('port')+'本机入口</h3>'+

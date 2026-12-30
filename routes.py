@@ -20,6 +20,10 @@ import psutil
 
 from catalog import installations, listening, registered_apps, program_roots
 
+ROOT = Path(__file__).resolve().parent
+PACKAGE = json.loads((ROOT / 'package.json').read_bytes())
+BUNDLED_CORES = ROOT / 'runtime/cores' if PACKAGE.get('portable') is True else None
+
 
 class Problem(Exception):
     pass
@@ -40,7 +44,11 @@ def core_dirs():
     return [folder for folder in dict.fromkeys(folders) if folder.is_dir()]
 
 
-def core_path(var, names):
+def core_path(var, bundled, names):
+    # 免安装版只使用随包核验的程序，缺失时不切换到其他安装目录。
+    if BUNDLED_CORES is not None:
+        exe = BUNDLED_CORES / bundled
+        return exe if exe.is_file() else None
     if os.environ.get(var):
         exe = Path(os.environ[var])
         return exe if exe.is_absolute() and exe.is_file() else None
@@ -48,10 +56,11 @@ def core_path(var, names):
 
 
 def mihomo():
-    return core_path('MAGPIE_MIHOMO', ['mihomo/mihomo-windows-amd64-v1.exe', 'mihomo/mihomo.exe',
-                                      'mihomo/mihomo-windows-amd64.exe', 'mihomo/mihomo-windows-arm64.exe',
-                                      'verge-mihomo.exe', 'mihomo.exe', 'mihomo-windows-amd64-v1.exe',
-                                      'mihomo-windows-amd64.exe', 'mihomo-windows-arm64.exe'])
+    return core_path('MAGPIE_MIHOMO', 'mihomo.exe', [
+        'mihomo/mihomo-windows-amd64-v1.exe', 'mihomo/mihomo.exe',
+        'mihomo/mihomo-windows-amd64.exe', 'mihomo/mihomo-windows-arm64.exe',
+        'verge-mihomo.exe', 'mihomo.exe', 'mihomo-windows-amd64-v1.exe',
+        'mihomo-windows-amd64.exe', 'mihomo-windows-arm64.exe'])
 
 
 def child_job():
@@ -67,7 +76,7 @@ def child_job():
 
 
 def xray():
-    return core_path('MAGPIE_XRAY', ['xray/xray.exe', 'xray.exe'])
+    return core_path('MAGPIE_XRAY', 'xray.exe', ['xray/xray.exe', 'xray.exe'])
 
 
 MODES = ('auto', 'local', 'independent', 'xray', 'mihomo')
@@ -129,8 +138,8 @@ def xray_body(node, port, interface, servers=DEFAULT_DOH):
         protocol = 'socks'
     else:
         protocol = 'vless'
-        user = dict(id=cfg['uuid'], flow=cfg.get('flow', ''), encryption='none')
-        settings = dict(vnext=[dict(address=cfg['server'], port=cfg['port'], users=[user])])
+        settings = dict(address=cfg['server'], port=cfg['port'], id=cfg['uuid'],
+                        flow=cfg.get('flow', ''), encryption='none')
         tls = dict(serverName=cfg.get('servername') or cfg['server'])
         if cfg.get('client-fingerprint'):
             tls['fingerprint'] = cfg['client-fingerprint']

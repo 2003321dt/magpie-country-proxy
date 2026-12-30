@@ -13,7 +13,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-VERSION = json.loads((ROOT / 'package.json').read_bytes())['version']
 REGIONAL_STATE = Path(os.environ.get('MAGPIE_PROXY_REGIONAL_DIR', ROOT.parent)) / 'running.json'
 sys.path.insert(0, str(ROOT))
 try:
@@ -30,6 +29,7 @@ except ImportError:
     raise
 
 
+VERSION = routes.PACKAGE['version']
 BRANDS = {
     'agy-cli': 'antigravity-color', 'antigravity': 'antigravity-color',
     'codex': 'openai', 'openai': 'openai', 'chatgpt': 'openai',

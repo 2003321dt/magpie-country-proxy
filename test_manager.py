@@ -405,6 +405,7 @@ class LocalInstallTest(unittest.TestCase):
                     with self.assertRaisesRegex(Problem, '入口已变化'):
                         pool.inspect(node, 'auto')
 
+    @patch('routes.BUNDLED_CORES', None)
     def test_clash_party_without_v2rayn(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
             root = Path(tmp).resolve()
@@ -429,6 +430,7 @@ class LocalInstallTest(unittest.TestCase):
                 self.assertEqual(routes.mihomo(), exe)
                 self.assertEqual(routes.engines(next(iter(nodes.values()))), ['Mihomo'])
 
+    @patch('routes.BUNDLED_CORES', None)
     def test_standard_install_without_running_client(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
             root = Path(directory).resolve()
@@ -480,6 +482,26 @@ class LocalInstallTest(unittest.TestCase):
 
 
 class RoutingTest(unittest.TestCase):
+    def test_portable_cores_are_selected_without_installed_clients(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root = Path(tmp).resolve()
+            external = root / 'external.exe'
+            external.touch()
+            with (patch.dict(os.environ, {'MAGPIE_XRAY': str(external), 'MAGPIE_MIHOMO': str(external)}),
+                  patch('routes.BUNDLED_CORES', root)):
+                socks = {'config': dict(type='socks5', server='example.invalid', port=1080)}
+                anytls = {'config': dict(type='anytls', server='example.invalid', port=443)}
+                self.assertEqual(routes.engines(socks), [])
+                (root / 'mihomo.exe').touch()
+                self.assertEqual(routes.select_core(socks, 'auto'), 'Mihomo')
+                (root / 'xray.exe').touch()
+                self.assertEqual(routes.xray(), root / 'xray.exe')
+                self.assertEqual(routes.mihomo(), root / 'mihomo.exe')
+                self.assertEqual(routes.select_core(socks, 'auto'), 'Xray')
+                self.assertEqual(routes.select_core(anytls, 'auto'), 'Mihomo')
+                with self.assertRaises(Problem):
+                    routes.select_core(anytls, 'xray')
+
     def test_core_capabilities(self):
         socks = {'config': dict(type='socks5', server='example.invalid', port=1080), 'link': None}
         ws = {'config': dict(type='vless', network='ws', tls=True, uuid='test',

@@ -5,12 +5,14 @@
 ## Windows x64 免安装版
 
 1. 下载对应版本的 `magpie-country-proxy-v版本号-windows-x64.zip` 及同名 `.sha256` 文件。可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对压缩包。GitHub 自动生成的源码压缩包不含运行环境。
-2. 完整解压到可信、可长期保留的目录。在 Magpie 中添加包含 `package.json`、`index.mjs` 和 `runtime` 的 `magpie-country-proxy` 目录。也可以在该目录打开 PowerShell，运行 `magpie plugin add "$($PWD.Path)"`。Magpie 会提示检查 Python 的 `.exe`、`.dll` 和 `.pyd` 文件。请先核实来源、校验值和提示清单，确认可信后再允许加载。命令行若提示未安装，确认后运行 `magpie plugin add --yes "$($PWD.Path)"`。
-3. 打开「代理管理器 → 高级设置 → 本地代理环境」，确认显示「内置 Python」和「依赖已加载」。点击已识别的本机入口旁的「检测出口」。首次使用时若没有供应商，会直接进入环境页。
+2. 完整解压到可信、可长期保留的目录。在 Magpie 中添加包含 `package.json`、`index.mjs` 和 `runtime` 的 `magpie-country-proxy` 目录。也可以在该目录打开 PowerShell，运行 `magpie plugin add "$($PWD.Path)"`。Magpie 可能提示检查内置 Python 和代理内核的 `.exe`、`.dll` 和 `.pyd` 文件。请先核实来源、校验值和提示清单，确认可信后再允许加载。命令行若提示未安装，确认后运行 `magpie plugin add --yes "$($PWD.Path)"`。
+3. 打开「代理管理器 → 高级设置 → 本地代理环境」，确认内置 Python、Xray 和 Mihomo 的版本以及依赖状态。为多个账号固定不同出口时，按「分配代理」逐个选择配置节点并检测出口。首次使用时若没有供应商，会直接进入环境页。
 
-发行包内置 Python 3.11.9 x64、psutil、PyYAML 和所需的 pywin32 模块，无需安装 Python 或 pip。免安装版只使用 `runtime` 下的解释器，忽略系统 Python 和本机 Python 路径设置。运行环境随发行包一起更新。若文件缺失，请重新完整解压。
+发行包内置 Python 3.11.9 x64、psutil、PyYAML、所需的 pywin32 模块、Xray v26.12.22 和 Mihomo v1.19.36。免安装版只使用 `runtime` 下的解释器和代理内核，忽略本机的解释器和内核路径设置。运行环境随发行包一起更新。若文件缺失，请重新完整解压。
 
-使用已有客户端的 HTTP 或混合入口可以直接跟随客户端出口。独立运行配置节点需要另备兼容的 Xray 或 Mihomo 和物理 IPv4 网卡，纯 SOCKS5 入口也需要转换内核。测速和出口检测使用 Windows 的 `curl.exe`。
+独立运行需要本机有可读取、受支持且认证有效的节点配置和可用的物理 IPv4 网卡。只提供本机 HTTP、混合或 SOCKS5 入口时，可跟随该入口的出口，无法从端口推断订阅中的其他节点。纯 SOCKS5 入口由内置内核转换。测速和出口检测使用 Windows 的 `curl.exe`。
+
+启用插件后，管理服务随 Magpie 网关启动，按需启动内核，无需保持管理页面打开。网关退出后专属端口停止服务。网关重启时会根据已保存的绑定恢复入口，需要原节点仍可用。关掉窗口时，网关可能仍在后台运行。
 
 升级前请保留旧目录和本机配置，选择可短暂中断代理的时间切换到新目录。避免同时启用两个副本，默认管理端口为 `17389`。
 
@@ -69,8 +71,8 @@ Magpie 0.1.8045 按本次运行和插件注册路径生成页面地址。迁移�
 插件启动时读取本机配置，此后约每 3 分钟复查。客户端启动、切换端口或更新订阅后可点「重新检测」。检测过程只读取配置和本机监听状态，不试连未知端口，不更改 Windows 代理、DNS 或账号绑定。
 
 - **客户端和节点**。从运行中的客户端、常用安装目录、Windows App Paths 和用户配置目录查找 v2rayN、Clash、FlClash、Clash Verge、Clash Party、Mihomo 等来源。部分便携版需要先启动，或在「节点来源」补充配置路径。客户端退出后仍可能读到配置节点。
-- **FlClash**。优先读取 `%APPDATA%\com.follow\clash\profiles` 中的 YAML 订阅，没有订阅文件时再读取 `config.yaml`。本机入口按运行配置声明的协议和 FlClashCore 的实际监听核对。FlClashCore 仅用于客户端联动，固定某个配置节点仍需兼容的独立内核。
-- **运行环境**。显示管理服务使用的 Python 版本、依赖加载状态、系统 curl 及两个内核的查找结果。插件从 v2rayN 的 `bin`、Clash Verge 和 Party 的安装目录及其常见资源子目录、标准程序目录中的 Xray 和 Mihomo 文件夹查找内核。请只使用可信安装。自定义位置可在启动 Magpie 前通过 `MAGPIE_XRAY` 或 `MAGPIE_MIHOMO` 指定可信的可执行文件绝对路径。
+- **FlClash**。优先读取 `%APPDATA%\com.follow\clash\profiles` 中的 YAML 订阅，没有订阅文件时再读取 `config.yaml`。本机入口按运行配置声明的协议和 FlClashCore 的实际监听核对。FlClashCore 仅用于客户端联动，固定 AnyTLS 配置节点时，免安装版可使用内置 Mihomo。
+- **运行环境**。显示管理服务使用的 Python 版本、依赖加载状态、系统 curl 及两个内核的查找结果。免安装版显示内置内核版本。源码版从 v2rayN 的 `bin`、Clash Verge 和 Party 的安装目录及其常见资源子目录、标准程序目录中的 Xray 和 Mihomo 文件夹查找内核。请只使用可信安装。自定义位置可在启动 Magpie 前通过 `MAGPIE_XRAY` 或 `MAGPIE_MIHOMO` 指定可信的可执行文件绝对路径。
 - **本机入口**。读取 Windows 当前用户已启用的静态代理，以及运行中的 Xray 和 Mihomo 所加载的可识别配置。只接受可核对归属的 `127.0.0.1` TCP 监听。PAC 只显示配置状态，不下载或执行。远程地址、全网卡监听和插件保留端口（11001–11014、12001–13000）不作为本机入口。
 - **手动添加**。输入可信、免认证的本机端口并选择协议。HTTP 和混合端口可直接联动，混合端口选 HTTP。纯 SOCKS5 需要 Xray 或 Mihomo 转换。记录保存在 `country-proxy/routes.json`，包含端口、协议和程序路径等信息生成的标识。程序路径变更时要重新确认。移除记录前先解除相关首选及备用引用。
 
@@ -102,7 +104,7 @@ Magpie 0.1.8045 按本次运行和插件注册路径生成页面地址。迁移�
 3. 关闭同一供应商的原生编辑窗口，防止旧内容覆盖新绑定。展开供应商，点击账号旁的「配置」，选择「指定本地节点」，搜索节点并点击「检测首选」。确认出口后再点击「保存并同步」。无法唯一匹配的账号只读。
 4. 可在「高级选项」选择内核或备用节点。请分别核实主备地区。切换只影响新连接，已经建立的连接可能继续使用原出口。
 
-对于配置节点，自动模式优先复用能确认归属的 Mihomo 单节点回环监听，其余情况使用独立内核。配置备用节点后会定期探测主备连通性。显示「已连通，地区未知」时无法确认出口地区。
+对于配置节点，自动模式优先复用能确认归属的 Mihomo 单节点回环监听，其余情况按配置选择独立内核。能完整转换的 SOCKS5 和部分 VLESS 配置优先使用 Xray，其他受支持的配置使用 Mihomo。自动选择不保证节点可连，含跳过证书验证等不安全选项的配置无法独立运行。配置备用节点后会定期探测主备连通性。显示「已连通，地区未知」时无法确认出口地区。
 
 ## 配置与停用
 
@@ -130,6 +132,8 @@ python -B -X utf8 build_portable.py
 python -B -X utf8 verify_portable.py
 ```
 
-构建脚本从 Python 官网和 PyPI 下载固定版本，核对 SHA-256 后缓存到 `build/downloads`。升级依赖时应同步核对版本、下载文件、许可和摘要。脚本按文件清单打包，排除本机配置、订阅、账号、运行数据和代理内核。压缩包和校验文件位于 `dist/`。验包脚本会在临时目录解压，使用包内解释器和依赖运行回归测试。
+构建脚本从 Python 官网、PyPI 和 GitHub 上游仓库下载固定版本，核对 SHA-256 后缓存到 `build/downloads`。升级依赖时应同步核对版本、下载文件、许可和摘要。脚本按文件清单打包，排除本机配置、订阅、账号和运行数据。压缩包和校验文件位于 `dist/`。验包脚本会在临时目录解压，使用包内解释器运行回归测试，并启动两个内核验证版本、域名传递和 DoH 故障阻断。
+
+发行包使用上游原版 Windows x64 可执行文件 [Xray v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22)（MPL-2.0）和 [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)（GPL-3.0）。许可文本位于 `runtime/licenses/`，对应版本的上游源码压缩包位于 `runtime/sources/`。
 
 GitHub Release 发布时，工作流核对标签 `v<package.json 版本>`，在 Windows x64 上构建并验证，通过后将压缩包和 SHA-256 文件附到该 Release。

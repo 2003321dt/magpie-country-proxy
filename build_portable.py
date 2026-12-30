@@ -12,6 +12,15 @@ ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / 'build/downloads'
 DIST = ROOT / 'dist'
 PYTHON = 'python-3.11.9-embed-amd64.zip'
+CORES = {
+    'Xray': ('XTLS/Xray-core', 'v26.12.22', 'Xray-windows-64.zip', 'xray.exe',
+             '911102b2e68f91e38c44a54081657c25c586a1f4119a809b68e24c2e382a369d',
+             'ed66ad438203b5a7b06e0b307b0edf273bef25c46e3e135c9459ce0accf81727'),
+    'Mihomo': ('MetaCubeX/mihomo', 'v1.19.36', 'mihomo-windows-amd64-v1-v1.19.36.zip',
+               'mihomo-windows-amd64-v1.exe',
+               'a8d1ed596cf647bcc6075a4b277c75b5a11335e4c8d894efc3d663c412f99da1',
+               'fad45cd58fb5f1633daada332d7441a2f8235f7ae0183261ca80acadd2297f1c'),
+}
 DIGESTS = {
     PYTHON: '009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b',
     'psutil-5.9.8-cp37-abi3-win_amd64.whl': '8db4c1b57507eef143a15a6884ca10f7c73876cdf5d51e713151c1236a0e68cf',
@@ -38,18 +47,32 @@ def download_url(name):
                 and item['url'].startswith('https://files.pythonhosted.org/'))
 
 
-def validated(name):
+def validated(name, digest, url=None):
     path = CACHE / name
     if path.exists():
         data = path.read_bytes()
     else:
-        with urllib.request.urlopen(download_url(name), timeout=90) as response:
+        with urllib.request.urlopen(url or download_url(name), timeout=90) as response:
             data = response.read()
-    if hashlib.sha256(data).hexdigest() != DIGESTS[name]:
+    if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError(f'{name} 的 SHA-256 校验失败，请检查下载来源或缓存')
     if not path.exists():
         path.write_bytes(data)
-    return zipfile.ZipFile(io.BytesIO(data))
+    return data
+
+
+def core_files():
+    for name, (repo, tag, asset, exe, digest, source_digest) in CORES.items():
+        binary = asset if tag in asset else f'{Path(asset).stem}-{tag}.zip'
+        data = validated(binary, digest, f'https://github.com/{repo}/releases/download/{tag}/{asset}')
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            yield f'cores/{name.lower()}.exe', archive.read(exe)
+        project = repo.split('/')[1]
+        source = f'{project}-{tag}-source.zip'
+        data = validated(source, source_digest, f'https://codeload.github.com/{repo}/zip/refs/tags/{tag}')
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            yield f'licenses/{name}.txt', archive.read(f'{project}-{tag[1:]}/LICENSE')
+        yield 'sources/' + source, data
 
 
 def runtime_files(name, archive):
@@ -77,6 +100,7 @@ def build():
         raise ValueError('请同步 requirements.txt 和 build_portable.py 中的依赖版本与校验值')
     manifest = json.loads((ROOT / 'package.json').read_bytes())
     manifest['portable'] = True
+    manifest['coreVersions'] = {name: spec[1] for name, spec in CORES.items()}
     icons = subprocess.check_output(['git', 'ls-files', '--', 'ui/brands/*.svg'], cwd=ROOT, text=True).splitlines()
     if not icons:
         raise ValueError('缺少仓库中的供应商图标')
@@ -95,10 +119,12 @@ def build():
             add('package.json', json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8') + b'\n')
             for path in (*FILES, *icons):
                 add(path, (ROOT / path).read_bytes())
-            for name in DIGESTS:
-                with validated(name) as archive:
+            for name, digest in DIGESTS.items():
+                with zipfile.ZipFile(io.BytesIO(validated(name, digest))) as archive:
                     for path, data in runtime_files(name, archive):
                         add('runtime/' + path, data)
+            for path, data in core_files():
+                add('runtime/' + path, data)
         digest = hashlib.sha256(result.read_bytes()).hexdigest()
         result.replace(target)
     target.with_suffix('.zip.sha256').write_bytes(f'{digest}  {target.name}\n'.encode('ascii'))
